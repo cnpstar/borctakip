@@ -1,0 +1,532 @@
+package com.example.ui.sheets
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.LocalOffer
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.example.data.DateUtils
+import com.example.data.model.AnnualExpenseCategory
+import com.example.data.model.AnnualExpenseEntity
+import com.example.data.model.AnnualRecurrence
+import com.example.data.model.TagUtils
+import com.example.ui.theme.AmountBodyStyle
+import com.example.ui.theme.LocalVadeColors
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun AddAnnualExpenseSheet(
+    editingExpense: AnnualExpenseEntity? = null,
+    onDismiss: () -> Unit,
+    onSave: (
+        title: String,
+        category: AnnualExpenseCategory,
+        recurrence: AnnualRecurrence,
+        amount: Double,
+        nextDueDateEpochDay: Long,
+        warningDaysBefore: Int,
+        tags: List<String>,
+        notes: String,
+    ) -> Unit,
+    onDelete: ((Long) -> Unit)? = null,
+) {
+    val vade = LocalVadeColors.current
+    val accentColor = vade.dueSoon
+    val fieldShape = RoundedCornerShape(14.dp)
+
+    val initialAmountStr = remember(editingExpense?.id) {
+        editingExpense?.amount?.let {
+            if (it == it.toLong().toDouble()) it.toLong().toString() else it.toString()
+        }.orEmpty()
+    }
+    val initialDateDay = remember(editingExpense?.id) {
+        editingExpense?.nextDueDateEpochDay ?: (DateUtils.todayEpochDay() + 30L)
+    }
+
+    var category by remember(editingExpense?.id) {
+        mutableStateOf(editingExpense?.category ?: AnnualExpenseCategory.TRAFFIC_INSURANCE)
+    }
+    var recurrence by remember(editingExpense?.id) {
+        mutableStateOf(editingExpense?.recurrence ?: category.defaultRecurrence)
+    }
+    var title by remember(editingExpense?.id) {
+        mutableStateOf(editingExpense?.title ?: category.titleTr)
+    }
+    var amountText by remember(editingExpense?.id) { mutableStateOf(initialAmountStr) }
+    var nextDueDateEpochDay by remember(editingExpense?.id) { mutableLongStateOf(initialDateDay) }
+    var warningDaysBefore by remember(editingExpense?.id) {
+        mutableIntStateOf(editingExpense?.effectiveWarningDays ?: category.legalRenewalWindowDays)
+    }
+    var selectedTags by remember(editingExpense?.id) {
+        mutableStateOf(
+            if (editingExpense != null) {
+                TagUtils.parseTags(editingExpense.tags)
+            } else {
+                listOf(category.defaultTag)
+            }
+        )
+    }
+    var customTagInput by remember { mutableStateOf("") }
+    var notes by remember(editingExpense?.id) { mutableStateOf(editingExpense?.notes.orEmpty()) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
+
+    var titleError by remember { mutableStateOf<String?>(null) }
+    var amountError by remember { mutableStateOf<String?>(null) }
+
+    val hasUnsavedChanges = if (editingExpense == null) {
+        amountText.isNotBlank() ||
+            notes.isNotBlank() ||
+            customTagInput.isNotBlank() ||
+            title != category.titleTr
+    } else {
+        title != editingExpense.title ||
+            category != editingExpense.category ||
+            recurrence != editingExpense.recurrence ||
+            amountText != initialAmountStr ||
+            nextDueDateEpochDay != initialDateDay ||
+            warningDaysBefore != editingExpense.effectiveWarningDays ||
+            notes != editingExpense.notes ||
+            customTagInput.isNotBlank()
+    }
+
+    val requestClose: () -> Unit = {
+        if (hasUnsavedChanges) showDiscardDialog = true else onDismiss()
+    }
+
+    val sheetState = rememberGuardedModalSheetState(
+        hasUnsavedChanges = hasUnsavedChanges,
+        onRequestConfirmDiscard = { showDiscardDialog = true },
+    )
+
+    val parsedAmount = amountText.replace(",", ".").trim().toDoubleOrNull() ?: 0.0
+    val previewAnnual = parsedAmount * recurrence.cyclesPerYear
+    val previewMonthlyReserve = previewAnnual / 12.0
+
+    val submitForm: () -> Unit = {
+        var valid = true
+        if (title.isBlank()) {
+            titleError = "Lütfen gider başlığını girin."
+            valid = false
+        }
+        val amt = amountText.replace(",", ".").trim().toDoubleOrNull()
+        if (amt == null || amt <= 0.0) {
+            amountError = "Lütfen geçerli bir tutar girin."
+            valid = false
+        }
+        if (valid && amt != null) {
+            val extraTags = TagUtils.parseTags(customTagInput)
+            onSave(
+                title,
+                category,
+                recurrence,
+                amt,
+                nextDueDateEpochDay,
+                warningDaysBefore,
+                selectedTags + extraTags,
+                notes,
+            )
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = requestClose,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        BackHandler(enabled = hasUnsavedChanges) {
+            showDiscardDialog = true
+        }
+
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                SheetLiveHeroHeader(
+                    title = if (editingExpense == null) "Yıllık / Dönemsel Gider" else "Yıllık Gideri Düzenle",
+                    subtitle = "MTV, Kasko, Sigorta, DASK veya yıllık abonelikler",
+                    icon = Icons.Filled.VerifiedUser,
+                    accentColor = accentColor,
+                    liveMetricLabel = "Aylık Yedek (Sinking Fund)",
+                    liveMetricValue = if (parsedAmount > 0.0) {
+                        "${DateUtils.formatCurrency(previewMonthlyReserve, false)} / ay"
+                    } else {
+                        "Tutar girin"
+                    },
+                    liveSecondaryTag = recurrence.titleTr,
+                    closeTestTag = "add_annual_close_btn",
+                    onRequestClose = requestClose,
+                )
+
+                // Section 1: Template, Legal Rule & Recurrence
+                FormSectionCard(
+                    title = "Poliçe Şablonu ve Tekrar",
+                    subtitle = "Yasal yenileme pencereleri şablona göre otomatik gelir",
+                    icon = Icons.Filled.VerifiedUser,
+                    accentColor = accentColor,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AnnualExpenseCategory.entries.forEach { cat ->
+                            FilterChip(
+                                selected = category == cat,
+                                onClick = {
+                                    category = cat
+                                    recurrence = cat.defaultRecurrence
+                                    warningDaysBefore = cat.legalRenewalWindowDays
+                                    if (editingExpense == null) {
+                                        title = cat.titleTr
+                                        selectedTags = listOf(cat.defaultTag)
+                                    }
+                                },
+                                label = { Text("${cat.shortTitleTr} (${cat.legalRenewalWindowDays}g)") },
+                                modifier = Modifier.testTag("annual_cat_${cat.name.lowercase()}"),
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("annual_legal_rule_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f),
+                                    shape = RoundedCornerShape(14.dp),
+                                )
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Gavel,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Yasal / Sektörel Erken Yenileme: ${category.legalRenewalWindowDays} gün önce",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                                Text(
+                                    text = category.renewalRuleSummaryTr,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AnnualRecurrence.entries.forEach { rec ->
+                            FilterChip(
+                                selected = recurrence == rec,
+                                onClick = { recurrence = rec },
+                                label = { Text(rec.titleTr) },
+                                modifier = Modifier.testTag("annual_rec_${rec.name.lowercase()}"),
+                            )
+                        }
+                    }
+                }
+
+                // Section 2: Title & Amount + Sinking Fund Preview
+                FormSectionCard(
+                    title = "Başlık ve Tutar",
+                    subtitle = "Yıllık maliyet ve aylık birikim rezervi",
+                    icon = Icons.Filled.Payments,
+                    accentColor = accentColor,
+                ) {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = {
+                            title = it
+                            titleError = null
+                        },
+                        label = { Text("Gider Başlığı *") },
+                        singleLine = true,
+                        isError = titleError != null,
+                        supportingText = titleError?.let { msg -> { Text(msg) } },
+                        shape = fieldShape,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("annual_title_input"),
+                    )
+
+                    OutlinedTextField(
+                        value = amountText,
+                        onValueChange = {
+                            amountText = it
+                            amountError = null
+                        },
+                        label = {
+                            Text(
+                                if (recurrence == AnnualRecurrence.SEMI_ANNUAL) {
+                                    "Dönemlik Tutar (Her 6 Ayda ₺) *"
+                                } else {
+                                    "Yıllık Tutar (₺) *"
+                                }
+                            )
+                        },
+                        placeholder = { Text("Örn: 6500") },
+                        singleLine = true,
+                        isError = amountError != null,
+                        supportingText = amountError?.let { msg -> { Text(msg) } },
+                        shape = fieldShape,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("annual_amount_input"),
+                    )
+
+                    if (parsedAmount > 0.0) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = accentColor.copy(alpha = 0.09f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        width = 1.dp,
+                                        color = accentColor.copy(alpha = 0.25f),
+                                        shape = RoundedCornerShape(14.dp),
+                                    )
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "Aylık Yedek (Sinking Fund)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accentColor,
+                                )
+                                Text(
+                                    text = "Her ay kenara ayır: ${DateUtils.formatCurrency(previewMonthlyReserve, false)}",
+                                    style = AmountBodyStyle,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "Yıllık toplam etki: ${DateUtils.formatCurrency(previewAnnual, false)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Section 3: Due Date & Early Warning
+                FormSectionCard(
+                    title = "Bitiş Tarihi ve Erken Uyarı",
+                    subtitle = "Poliçe bitiş günü ve hatırlatma penceresi",
+                    icon = Icons.Filled.NotificationsActive,
+                    accentColor = accentColor,
+                ) {
+                    OutlinedButton(
+                        onClick = { showDatePicker = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("annual_date_btn"),
+                        shape = fieldShape,
+                    ) {
+                        Icon(Icons.Filled.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Poliçe Bitiş / Ödeme: ${DateUtils.formatDateShort(nextDueDateEpochDay)}")
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Erken Yenileme Uyarısı (Bitişten Kaç Gün Önce)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val windowOptions = listOf(7, 10, 14, 15, 30, 60)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            windowOptions.forEach { days ->
+                                val isLegalDefault = days == category.legalRenewalWindowDays
+                                FilterChip(
+                                    selected = warningDaysBefore == days,
+                                    onClick = { warningDaysBefore = days },
+                                    label = {
+                                        Text(if (isLegalDefault) "$days gün (Önerilen)" else "$days gün")
+                                    },
+                                    modifier = Modifier.testTag("annual_warn_days_$days"),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Section 4: Tags & Notes
+                FormSectionCard(
+                    title = "Etiketler ve Notlar",
+                    subtitle = "Maliyet gruplama (#Araba, #Ev vb.) ve açıklama",
+                    icon = Icons.Filled.LocalOffer,
+                    accentColor = accentColor,
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        TagUtils.PRESET_TAGS.forEach { tag ->
+                            val active = selectedTags.any { it.equals(tag, ignoreCase = true) }
+                            FilterChip(
+                                selected = active,
+                                onClick = {
+                                    selectedTags = if (active) {
+                                        selectedTags.filterNot { it.equals(tag, ignoreCase = true) }
+                                    } else {
+                                        selectedTags + tag
+                                    }
+                                },
+                                label = { Text("#$tag") },
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = customTagInput,
+                        onValueChange = { customTagInput = it },
+                        label = { Text("Özel Etiket (Opsiyonel)") },
+                        placeholder = { Text("Örn: Yazlık, Motor") },
+                        singleLine = true,
+                        shape = fieldShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    OutlinedTextField(
+                        value = notes,
+                        onValueChange = { notes = it },
+                        label = { Text("Notlar (Opsiyonel)") },
+                        placeholder = { Text("Poliçe no, acente veya plaka bilgisi...") },
+                        minLines = 2,
+                        maxLines = 3,
+                        shape = fieldShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            SheetBottomSaveBar(
+                primaryLabel = if (editingExpense == null) "Yıllık Gideri Kaydet" else "Güncelle",
+                onPrimaryClick = submitForm,
+                primaryTestTag = "save_annual_btn",
+                accentColor = accentColor,
+                onDeleteClick = if (editingExpense != null && onDelete != null) {
+                    { onDelete(editingExpense.id) }
+                } else {
+                    null
+                },
+                deleteLabel = "Sil",
+                deleteTestTag = "delete_annual_btn",
+            )
+        }
+    }
+
+    if (showDatePicker) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = DateUtils.epochDayToUtcMillis(nextDueDateEpochDay),
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { millis ->
+                            nextDueDateEpochDay = DateUtils.millisUtcToEpochDay(millis)
+                        }
+                        showDatePicker = false
+                    },
+                ) { Text("Seç") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) { Text("İptal") }
+            },
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+
+    if (showDiscardDialog) {
+        UnsavedChangesConfirmDialog(
+            onStay = { showDiscardDialog = false },
+            onDiscard = {
+                showDiscardDialog = false
+                onDismiss()
+            },
+        )
+    }
+}

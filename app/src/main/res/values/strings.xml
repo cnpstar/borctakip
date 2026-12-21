@@ -1,0 +1,81 @@
+<resources>
+    <string name="app_name">VadePlan</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Özet</string>
+    <string name="nav_debts">Finans</string>
+    <string name="nav_schedule">Takvim</string>
+    <string name="nav_reports">Raporlar</string>
+
+    <!-- Common Actions -->
+    <string name="action_add_debt">Borç Ekle</string>
+    <string name="action_add_income">Gelir Ekle</string>
+    <string name="action_add_asset">Varlık Ekle</string>
+    <string name="action_save">Kaydet</string>
+    <string name="action_cancel">İptal</string>
+    <string name="action_delete">Sil</string>
+    <string name="action_edit">Düzenle</string>
+    <string name="action_pay">Ödendi İşaretle</string>
+    <string name="action_unpay">Ödemeyi Geri Al</string>
+    <string name="action_share_report">Raporu Paylaş</string>
+    <string name="action_reminder_settings">Hatırlatma Ayarları</string>
+    <string name="action_back">Geri</string>
+    <string name="action_close">Kapat</string>
+    <string name="action_allow_notifications">Bildirim İzni Ver</string>
+    <string name="action_test_notification">Örnek Hatırlatma Gönder</string>
+    <string name="action_check_now">Ödemeleri Şimdi Kontrol Et</string>
+
+    <!-- Categories -->
+    <string name="cat_all">Tümü</string>
+    <string name="cat_loan">Kredi</string>
+    <string name="cat_overdraft">Ek Hesap (KMH)</string>
+    <string name="cat_cash_advance">Nakit Avans</string>
+    <string name="cat_credit_card">Kredi Kartı</string>
+    <string name="cat_other">Diğer Borç</string>
+
+    <!-- Plan Types -->
+    <string name="plan_installment">Taksitli Vade Planı</string>
+    <string name="plan_single">Tek Ödeme (Son Tarih)</string>
+    <string name="plan_monthly">Aylık Düzenli Ödeme</string>
+
+    <!-- Home Screen -->
+    <string name="home_subtitle">Ödeme ve Vade Takibi</string>
+    <string name="home_this_month_remaining">Bu Ay Kalan Ödeme</string>
+    <string name="home_paid_label">Ödenen</string>
+    <string name="home_total_label">Toplam Plan</string>
+    <string name="home_overdue_label">Geciken</string>
+    <string name="home_upcoming_title">Yaklaşan Ödemeler</string>
+    <string name="home_overdue_title">Geciken Ödemeler</string>
+    <string name="home_empty_title">Henüz ödeme planınız yok</string>
+    <string name="home_empty_desc">Kredi taksitleri, ek hesap kesimleri, nakit avans veya son ödeme tarihli borçlarınızı ekleyin; VadePlan vadesi gelmeden size hatırlatsın.</string>
+    <string name="home_quick_start">Hızlı Borç Ekle</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_name">Ödeme Hatırlatmaları</string>
+    <string name="notif_channel_desc">Kredi, ek hesap, nakit avans ve borç son ödeme tarihleri için hatırlatma bildirimleri</string>
+    <string name="notif_banner_title">Hatırlatma bildirimleri kapalı</string>
+    <string name="notif_banner_desc">Son ödeme günlerini kaçırmamak için bildirim izni verin.</string>
+    <string name="notif_settings_title">Bildirim ve Hatırlatma Ayarları</string>
+    <string name="notif_enabled_label">Otomatik Hatırlatmalar</string>
+    <string name="notif_days_before_label">Kaç Gün Önce Hatırlatılsın?</string>
+    <string name="notif_time_label">Günlük Hatırlatma Saati</string>
+    <string name="notif_test_sent">Hatırlatma bildirimi gönderildi</string>
+    <string name="notif_permission_needed">Bildirim göndermek için önce izin vermelisiniz</string>
+
+    <!-- Reports -->
+    <string name="reports_title">Aylık Özet Raporu</string>
+    <string name="reports_trend_title">6 Aylık Ödeme Projeksiyonu</string>
+    <string name="reports_category_title">Borç Türüne Göre Dağılım</string>
+    <string name="reports_debts_progress_title">Aktif Borç ve Vade İlerlemesi</string>
+    <string name="reports_empty_month">Bu ay için planlanmış ödeme bulunmuyor.</string>
+
+    <!-- Validation -->
+    <string name="err_title_required">Lütfen borç veya kredi adını girin.</string>
+    <string name="err_amount_required">Lütfen geçerli bir tutar girin.</string>
+    <string name="err_installment_required">Taksit sayısı en az 1 olmalıdır.</string>
+
+    <!-- Widget & Extra -->
+    <string name="nav_goals">Hedefler</string>
+    <string name="widget_name">VadePlan Ödeme Özeti</string>
+    <string name="widget_description">Bu ay kalan borç tutarını, borçsuz tarihi ve yaklaşan 3 ödemeyi ana ekranda gösterir.</string>
+</resources>

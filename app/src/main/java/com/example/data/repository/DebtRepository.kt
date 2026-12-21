@@ -1,0 +1,1667 @@
+package com.example.data.repository
+
+import com.example.data.BackupManager
+import com.example.data.DateUtils
+import com.example.data.DebtEditRequest
+import com.example.data.DebtRestructuringEngine
+import com.example.data.InterestCalculator
+import com.example.data.local.GeminiPreferences
+import com.example.data.local.GeminiRiskProfile
+import com.example.data.local.ReminderPreferences
+import com.example.data.local.VadePlanDao
+import com.example.data.model.AiAnalysisHistoryEntity
+import com.example.data.model.AmountInputMode
+import com.example.data.model.AnnualExpenseCategory
+import com.example.data.model.AnnualExpenseEntity
+import com.example.data.model.AnnualRecurrence
+import com.example.data.model.AppThemeMode
+import com.example.data.model.CachedExchangeRates
+import com.example.data.model.CreditCardStatementMode
+import com.example.data.model.DebtCategory
+import com.example.data.model.DebtEntity
+import com.example.data.model.DebtWithInstallments
+import com.example.data.model.ExchangeRateState
+import com.example.data.model.ExtendedPreferences
+import com.example.data.model.GoalCurrency
+import com.example.data.model.IncomeCategory
+import com.example.data.model.IncomeEntity
+import com.example.data.model.IncomeFrequency
+import com.example.data.model.InstallmentEntity
+import com.example.data.model.LedgerCurrency
+import com.example.data.model.LedgerDirection
+import com.example.data.model.PersonalLedgerEntity
+import com.example.data.model.PlanType
+import com.example.data.model.ReminderSettings
+import com.example.data.model.SavingsAssetEntity
+import com.example.data.model.SavingsAssetType
+import com.example.data.model.SavingsGoalEntity
+import com.example.data.model.SecurityPreferences
+import com.example.data.model.TagUtils
+import android.content.Context
+import com.example.data.BackupPayload
+import com.example.data.PayoffStrategy
+import com.example.data.model.AccentPalette
+import com.example.data.model.AiResponseTone
+import com.example.data.model.BillingCycleMode
+import com.example.data.model.BiometricRelockTimeout
+import com.example.data.model.CustomTagItem
+import com.example.data.model.FontScaleOption
+import com.example.data.model.HomeWidgetConfig
+import com.example.data.model.KkdfDefaultMode
+import com.example.data.model.ModuleVisibility
+import com.example.data.model.NotificationChannelPrefs
+import com.example.data.model.PersonalizationPreferences
+import com.example.data.model.PrivacyMaskStyle
+import com.example.data.model.QuietHoursPrefs
+import com.example.data.model.BackupStockPortfolio
+import com.example.data.model.BackupStockTransaction
+import com.example.data.model.BackupVaultItem
+import com.example.data.model.DecryptedVaultItem
+import com.example.data.model.SecondaryReferenceCurrency
+import com.example.data.model.StartupDestination
+import com.example.data.model.StockCurrency
+import com.example.data.model.StockMarket
+import com.example.data.model.StockPortfolioEntity
+import com.example.data.model.StockQuoteCacheEntity
+import com.example.data.model.StockSearchResult
+import com.example.data.model.StockTransactionEntity
+import com.example.data.model.StockTransactionType
+import com.example.data.model.UiDensity
+import com.example.data.model.VaultCategory
+import com.example.data.model.VaultItemEntity
+import com.example.data.network.AiAdviceFocus
+import com.example.data.network.AiFinancialReport
+import com.example.data.network.ExchangeRateService
+import com.example.data.network.StockMarketService
+import com.example.notifications.ReminderScheduler
+import com.example.security.BiometricAuthHelper
+import com.example.security.CryptoVault
+import com.example.security.SecretDecryptResult
+import com.example.security.VaultValidator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToLong
+
+enum class ArchiveTransition {
+    NONE,
+    AUTO_ARCHIVED,
+    AUTO_RESTORED,
+}
+
+data class InstallmentToggleOutcome(
+    val transition: ArchiveTransition = ArchiveTransition.NONE,
+    val debtTitle: String = "",
+)
+
+class DebtRepository(
+    private val dao: VadePlanDao,
+    private val reminderPreferences: ReminderPreferences,
+    private val exchangeRateService: ExchangeRateService = ExchangeRateService(),
+    private val stockMarketService: StockMarketService = StockMarketService(),
+    private val cryptoVault: CryptoVault = CryptoVault(),
+) {
+    val debtsWithInstallments: Flow<List<DebtWithInstallments>> =
+        dao.observeDebtsWithInstallments()
+
+    val allIncomes: Flow<List<IncomeEntity>> = dao.observeAllIncomes()
+
+    val allSavingsGoals: Flow<List<SavingsGoalEntity>> = dao.observeAllSavingsGoals()
+
+    val allPersonalLedger: Flow<List<PersonalLedgerEntity>> = dao.observePersonalLedger()
+
+    val allAnnualExpenses: Flow<List<AnnualExpenseEntity>> = dao.observeAnnualExpenses()
+
+    val allSavingsAssets: Flow<List<SavingsAssetEntity>> = dao.observeAllSavingsAssets()
+
+    val allVaultItems: Flow<List<VaultItemEntity>> = dao.observeVaultItems()
+
+    val allStockPortfolios: Flow<List<StockPortfolioEntity>> = dao.observeStockPortfolios()
+
+    val allStockTransactions: Flow<List<StockTransactionEntity>> = dao.observeAllStockTransactions()
+
+    val allStockQuotes: Flow<List<StockQuoteCacheEntity>> = dao.observeStockQuoteCache()
+
+    val reminderSettings: Flow<ReminderSettings> = reminderPreferences.settingsFlow
+
+    val securityPreferences: Flow<SecurityPreferences> = reminderPreferences.securityPrefsFlow
+
+    val extendedPreferences: Flow<ExtendedPreferences> = reminderPreferences.extendedPrefsFlow
+
+    val personalizationPreferences: Flow<PersonalizationPreferences> =
+        reminderPreferences.personalizationFlow
+
+    val cachedExchangeRates: Flow<CachedExchangeRates?> = reminderPreferences.cachedRatesFlow
+
+    val geminiPreferences: Flow<GeminiPreferences> = reminderPreferences.geminiPrefsFlow
+
+    val aiAnalysisHistory: Flow<List<AiAnalysisHistoryEntity>> = dao.observeAiAnalysisHistory()
+
+    fun observeDebt(debtId: Long): Flow<DebtWithInstallments?> =
+        dao.observeDebtWithInstallments(debtId)
+
+    fun observeVaultItemsForDebt(debtId: Long): Flow<List<VaultItemEntity>> =
+        dao.observeVaultItemsForDebt(debtId)
+
+    fun observeVaultItemsForAnnualExpense(annualExpenseId: Long): Flow<List<VaultItemEntity>> =
+        dao.observeVaultItemsForAnnualExpense(annualExpenseId)
+
+    suspend fun getAllDebtsOnce(): List<DebtWithInstallments> =
+        dao.getAllDebtsWithInstallmentsOnce()
+
+    suspend fun getAllPersonalLedgerOnce(): List<PersonalLedgerEntity> =
+        dao.getAllPersonalLedgerOnce()
+
+    suspend fun getAllAnnualExpensesOnce(): List<AnnualExpenseEntity> =
+        dao.getAllAnnualExpensesOnce()
+
+    suspend fun getReminderSettingsOnce(): ReminderSettings =
+        reminderPreferences.getSettingsOnce()
+
+    suspend fun getExtendedPreferencesOnce(): ExtendedPreferences =
+        reminderPreferences.getExtendedPrefsOnce()
+
+    suspend fun getPersonalizationOnce(): PersonalizationPreferences =
+        reminderPreferences.getPersonalizationOnce()
+
+    suspend fun updateReminderSettings(settings: ReminderSettings) {
+        reminderPreferences.updateSettings(settings)
+    }
+
+    suspend fun setBiometricLockEnabled(enabled: Boolean) {
+        reminderPreferences.setBiometricLockEnabled(enabled)
+    }
+
+    suspend fun setPrivacyModeEnabled(enabled: Boolean) {
+        reminderPreferences.setPrivacyModeEnabled(enabled)
+    }
+
+    suspend fun setThemeMode(mode: AppThemeMode) {
+        reminderPreferences.setThemeMode(mode)
+    }
+
+    suspend fun setAccentPalette(palette: AccentPalette) =
+        reminderPreferences.setAccentPalette(palette)
+
+    suspend fun setUseDynamicColor(enabled: Boolean) =
+        reminderPreferences.setUseDynamicColor(enabled)
+
+    suspend fun setUiDensity(density: UiDensity) =
+        reminderPreferences.setUiDensity(density)
+
+    suspend fun setFontScale(scale: FontScaleOption) =
+        reminderPreferences.setFontScale(scale)
+
+    suspend fun setShowDecimals(show: Boolean) =
+        reminderPreferences.setShowDecimals(show)
+
+    suspend fun setSecondaryCurrency(currency: SecondaryReferenceCurrency) =
+        reminderPreferences.setSecondaryCurrency(currency)
+
+    suspend fun setStartupDestination(destination: StartupDestination) =
+        reminderPreferences.setStartupDestination(destination)
+
+    suspend fun setDefaultFinanceSegmentName(segmentName: String) =
+        reminderPreferences.setDefaultFinanceSegmentName(segmentName)
+
+    suspend fun saveLastVisited(tabName: String, segmentName: String) =
+        reminderPreferences.saveLastVisited(tabName, segmentName)
+
+    suspend fun setHomeWidgets(widgets: List<HomeWidgetConfig>) =
+        reminderPreferences.setHomeWidgets(widgets)
+
+    suspend fun setModuleVisibility(visibility: ModuleVisibility) =
+        reminderPreferences.setModuleVisibility(visibility)
+
+    suspend fun setGoldSpreadPercent(spreadPercent: Double) =
+        reminderPreferences.setGoldSpreadPercent(spreadPercent)
+
+    suspend fun setBillingCycleMode(mode: BillingCycleMode) =
+        reminderPreferences.setBillingCycleMode(mode)
+
+    suspend fun setDtiThresholds(warningPercent: Int, criticalPercent: Int) =
+        reminderPreferences.setDtiThresholds(warningPercent, criticalPercent)
+
+    suspend fun setDefaultSimulatorStrategy(strategy: PayoffStrategy) =
+        reminderPreferences.setDefaultSimulatorStrategy(strategy)
+
+    suspend fun setDefaultDebtCategory(category: DebtCategory) =
+        reminderPreferences.setDefaultDebtCategory(category)
+
+    suspend fun setKkdfDefaultMode(mode: KkdfDefaultMode) =
+        reminderPreferences.setKkdfDefaultMode(mode)
+
+    suspend fun setCustomTags(tags: List<CustomTagItem>) =
+        reminderPreferences.setCustomTags(tags)
+
+    suspend fun setFavoriteInstitutions(institutions: List<String>) =
+        reminderPreferences.setFavoriteInstitutions(institutions)
+
+    suspend fun setNotificationChannels(channels: NotificationChannelPrefs) =
+        reminderPreferences.setNotificationChannels(channels)
+
+    suspend fun setQuietHours(quietHours: QuietHoursPrefs) =
+        reminderPreferences.setQuietHours(quietHours)
+
+    suspend fun setBiometricRelockTimeout(timeout: BiometricRelockTimeout) =
+        reminderPreferences.setBiometricRelockTimeout(timeout)
+
+    suspend fun setPrivacyMaskStyle(style: PrivacyMaskStyle) =
+        reminderPreferences.setPrivacyMaskStyle(style)
+
+    suspend fun setScreenshotProtectionEnabled(enabled: Boolean) =
+        reminderPreferences.setScreenshotProtectionEnabled(enabled)
+
+    suspend fun recordBackupTimestamp(timestampMillis: Long = System.currentTimeMillis()) =
+        reminderPreferences.recordBackupTimestamp(timestampMillis)
+
+    suspend fun setAiResponseTone(tone: AiResponseTone) =
+        reminderPreferences.setAiResponseTone(tone)
+
+    suspend fun setDefaultAiFocus(focus: AiAdviceFocus) =
+        reminderPreferences.setDefaultAiFocus(focus)
+
+    suspend fun setWeeklyDigestEnabled(enabled: Boolean) {
+        reminderPreferences.setWeeklyDigestEnabled(enabled)
+    }
+
+    suspend fun setCustomPaydayOfMonth(day: Int?) {
+        reminderPreferences.setCustomPaydayOfMonth(day)
+    }
+
+    suspend fun getGeminiPreferencesOnce(): GeminiPreferences =
+        reminderPreferences.getGeminiPrefsOnce()
+
+    suspend fun saveGeminiApiKey(apiKey: String) {
+        reminderPreferences.saveGeminiApiKey(apiKey)
+    }
+
+    suspend fun saveGeminiModel(modelName: String) {
+        reminderPreferences.saveGeminiModel(modelName)
+    }
+
+    suspend fun saveGeminiAvailableModels(models: List<String>) {
+        reminderPreferences.saveGeminiAvailableModels(models)
+    }
+
+    suspend fun saveCachedGeminiReport(rawJson: String, focusKey: String, timestampMillis: Long) {
+        reminderPreferences.saveCachedGeminiReport(rawJson, focusKey, timestampMillis)
+    }
+
+    suspend fun saveGeminiUserProfile(profileNote: String, riskProfile: GeminiRiskProfile) {
+        reminderPreferences.saveGeminiUserProfile(profileNote, riskProfile)
+    }
+
+    suspend fun saveAiAnalysisHistory(report: AiFinancialReport): Long {
+        return dao.insertAiAnalysisHistory(
+            AiAnalysisHistoryEntity(
+                createdAtMillis = report.generatedAtMillis,
+                focusKey = report.focus.key,
+                modelUsed = report.modelUsed,
+                headline = report.headline,
+                riskLevel = report.riskLevel,
+                reportJson = report.toStorageJson(),
+            )
+        )
+    }
+
+    suspend fun getRecentAiAnalysesOnce(limit: Int = 3): List<AiAnalysisHistoryEntity> =
+        dao.getRecentAiAnalysesOnce(limit)
+
+    suspend fun deleteAiAnalysisHistory(entryId: Long) {
+        dao.deleteAiAnalysisHistoryById(entryId)
+    }
+
+    suspend fun clearCachedGeminiReport() {
+        reminderPreferences.clearCachedGeminiReport()
+    }
+
+    suspend fun migrateOrRepairStoredApiKey() {
+        reminderPreferences.migrateOrRepairStoredApiKey()
+    }
+
+    suspend fun createDebtWithSchedule(
+        title: String,
+        institution: String,
+        category: DebtCategory,
+        planType: PlanType,
+        amountValue: Double,
+        amountInputMode: AmountInputMode,
+        installmentCount: Int,
+        firstDueDateEpochDay: Long,
+        reminderDaysBefore: Int,
+        isAutoPay: Boolean = false,
+        tags: List<String>,
+        notes: String,
+        renewalCategory: AnnualExpenseCategory? = null,
+        renewalDateEpochDay: Long? = null,
+        renewalWarningDaysBefore: Int = 0,
+        principalAmount: Double = 0.0,
+        monthlyInterestRate: Double = 0.0,
+        includeKkdfBsmv: Boolean = InterestCalculator.defaultIncludeKkdfBsmv(category),
+        originalTermMonths: Int = 0,
+        priorPaidInstallments: Int = 0,
+        creditCardStatementMode: CreditCardStatementMode = CreditCardStatementMode.PENDING_STATEMENT,
+    ): Long {
+        val count = when (planType) {
+            PlanType.SINGLE_DEADLINE -> 1
+            PlanType.MONTHLY_RECURRING -> 1
+            PlanType.INSTALLMENT -> installmentCount.coerceIn(1, 240)
+        }
+        val cleanRate = if (category == DebtCategory.SUBSCRIPTION_BILL) 0.0 else monthlyInterestRate.coerceAtLeast(0.0)
+        val safeOriginalTerm = when {
+            planType != PlanType.INSTALLMENT -> count
+            originalTermMonths >= count -> originalTermMonths.coerceIn(1, 360)
+            else -> count
+        }
+        val safePriorPaid = if (planType == PlanType.INSTALLMENT) {
+            priorPaidInstallments.coerceIn(0, (safeOriginalTerm - count).coerceAtLeast(0))
+        } else {
+            0
+        }
+
+        val isPendingCreditCard = category == DebtCategory.CREDIT_CARD &&
+            planType == PlanType.MONTHLY_RECURRING
+
+        val perInstallmentAmount: Double
+        val totalDebtAmount: Double
+        val storedPrincipal: Double
+
+        when {
+            isPendingCreditCard && creditCardStatementMode == CreditCardStatementMode.PENDING_STATEMENT -> {
+                perInstallmentAmount = 0.0
+                totalDebtAmount = 0.0
+                storedPrincipal = 0.0
+            }
+            isPendingCreditCard && creditCardStatementMode == CreditCardStatementMode.CURRENT_KNOWN -> {
+                perInstallmentAmount = roundTwoDecimals(amountValue.coerceAtLeast(0.0))
+                totalDebtAmount = perInstallmentAmount
+                storedPrincipal = perInstallmentAmount
+            }
+            planType == PlanType.SINGLE_DEADLINE -> {
+                perInstallmentAmount = roundTwoDecimals(amountValue)
+                totalDebtAmount = perInstallmentAmount
+                storedPrincipal = if (principalAmount > 0.0) roundTwoDecimals(principalAmount) else perInstallmentAmount
+            }
+            planType == PlanType.MONTHLY_RECURRING -> {
+                perInstallmentAmount = roundTwoDecimals(amountValue.coerceAtLeast(0.0))
+                totalDebtAmount = perInstallmentAmount
+                storedPrincipal = if (principalAmount > 0.0) roundTwoDecimals(principalAmount) else perInstallmentAmount
+            }
+            else -> {
+                when (amountInputMode) {
+                    AmountInputMode.PRINCIPAL_WITH_INTEREST -> {
+                        val loanCalc = InterestCalculator.calculateForwardLoan(
+                            principalAmount = amountValue,
+                            monthlyInterestRatePercent = cleanRate,
+                            totalTermMonths = safeOriginalTerm,
+                            remainingTermMonths = count,
+                            includeKkdfBsmv = includeKkdfBsmv,
+                        )
+                        perInstallmentAmount = loanCalc.monthlyInstallment
+                        totalDebtAmount = roundTwoDecimals(loanCalc.remainingRepayment)
+                        storedPrincipal = roundTwoDecimals(amountValue)
+                    }
+                    AmountInputMode.PER_INSTALLMENT -> {
+                        perInstallmentAmount = roundTwoDecimals(amountValue)
+                        totalDebtAmount = roundTwoDecimals(perInstallmentAmount * count)
+                        storedPrincipal = roundTwoDecimals(principalAmount.coerceAtLeast(0.0))
+                    }
+                    AmountInputMode.TOTAL_DEBT -> {
+                        totalDebtAmount = roundTwoDecimals(amountValue)
+                        perInstallmentAmount = roundTwoDecimals(totalDebtAmount / count)
+                        storedPrincipal = roundTwoDecimals(principalAmount.coerceAtLeast(0.0))
+                    }
+                }
+            }
+        }
+
+        val maturityEpochDay = DateUtils.addMonths(firstDueDateEpochDay, count - 1)
+        val hasRenewal = renewalDateEpochDay != null && renewalCategory != null
+        val debt = DebtEntity(
+            title = title.trim(),
+            institution = institution.trim(),
+            category = category,
+            planType = planType,
+            totalAmount = totalDebtAmount,
+            installmentCount = count,
+            firstDueDateEpochDay = firstDueDateEpochDay,
+            maturityDateEpochDay = maturityEpochDay,
+            reminderDaysBefore = reminderDaysBefore.coerceIn(0, 14),
+            isAutoPay = isAutoPay,
+            tags = TagUtils.serializeTags(tags),
+            notes = notes.trim(),
+            renewalPolicyType = if (hasRenewal) renewalCategory!!.name else "",
+            renewalDateEpochDay = if (hasRenewal) renewalDateEpochDay else null,
+            renewalWarningDaysBefore = if (hasRenewal) {
+                if (renewalWarningDaysBefore > 0) renewalWarningDaysBefore else renewalCategory!!.legalRenewalWindowDays
+            } else {
+                0
+            },
+            principalAmount = storedPrincipal,
+            monthlyInterestRate = cleanRate,
+            includeKkdfBsmv = includeKkdfBsmv,
+            originalTermMonths = safeOriginalTerm,
+            priorPaidInstallments = safePriorPaid,
+        )
+
+        val forwardSchedule = if (planType == PlanType.INSTALLMENT &&
+            amountInputMode == AmountInputMode.PRINCIPAL_WITH_INTEREST
+        ) {
+            InterestCalculator.calculateForwardLoan(
+                principalAmount = storedPrincipal,
+                monthlyInterestRatePercent = cleanRate,
+                totalTermMonths = safeOriginalTerm,
+                remainingTermMonths = count,
+                includeKkdfBsmv = includeKkdfBsmv,
+            ).remainingSchedule
+        } else {
+            emptyList()
+        }
+
+        return dao.insertDebtWithInstallments(debt) { generatedDebtId ->
+            (0 until count).map { idx ->
+                val isLast = idx == count - 1
+                val pending = when {
+                    isPendingCreditCard && creditCardStatementMode == CreditCardStatementMode.PENDING_STATEMENT -> true
+                    isPendingCreditCard && creditCardStatementMode == CreditCardStatementMode.CURRENT_KNOWN -> idx > 0
+                    else -> false
+                }
+                val amt = when {
+                    pending -> 0.0
+                    isPendingCreditCard && creditCardStatementMode == CreditCardStatementMode.CURRENT_KNOWN -> perInstallmentAmount
+                    forwardSchedule.isNotEmpty() -> forwardSchedule.getOrNull(idx)?.payment ?: perInstallmentAmount
+                    planType == PlanType.INSTALLMENT &&
+                        amountInputMode == AmountInputMode.TOTAL_DEBT &&
+                        isLast -> {
+                        val assignedSoFar = perInstallmentAmount * (count - 1)
+                        roundTwoDecimals((totalDebtAmount - assignedSoFar).coerceAtLeast(0.01))
+                    }
+                    else -> perInstallmentAmount
+                }
+                InstallmentEntity(
+                    debtId = generatedDebtId,
+                    installmentNumber = idx + 1,
+                    totalInstallments = count,
+                    amount = amt,
+                    dueDateEpochDay = DateUtils.addMonths(firstDueDateEpochDay, idx),
+                    isPaid = false,
+                    paidAtMillis = null,
+                    isAmountPending = pending,
+                )
+            }
+        }
+    }
+
+    suspend fun updateDebtWithSchedule(
+        debtId: Long,
+        request: DebtEditRequest,
+    ): Boolean {
+        val existing = dao.getDebtWithInstallmentsByIdOnce(debtId) ?: return false
+        val plan = DebtRestructuringEngine.buildPlan(existing, request)
+        if (plan.shouldUpdateInstallments) {
+            dao.updateDebtAndRestructureInstallments(
+                updatedDebt = plan.updatedDebt,
+                updatedPaidInstallments = plan.updatedPaidInstallments,
+                newUnpaidInstallments = plan.newUnpaidInstallments,
+                replaceAll = plan.replaceAll,
+            )
+        } else {
+            dao.updateDebt(plan.updatedDebt)
+        }
+        return true
+    }
+
+    suspend fun toggleInstallmentPaid(
+        installmentId: Long,
+        markPaid: Boolean,
+        currentRates: ExchangeRateState? = null,
+    ): InstallmentToggleOutcome {
+        val existing = dao.getInstallmentByIdOnce(installmentId)
+        dao.setInstallmentPaid(
+            installmentId = installmentId,
+            isPaid = markPaid,
+            paidAtMillis = if (markPaid) System.currentTimeMillis() else null,
+        )
+        if (existing == null) return InstallmentToggleOutcome()
+        if (markPaid) {
+            maybeRollNextRecurringCycle(existing.debtId)
+        } else {
+            maybeCleanupOrphanRecurringCycle(existing.debtId, existing)
+        }
+        return maybeAutoUpdateArchiveState(
+            debtId = existing.debtId,
+            markPaid = markPaid,
+            currentRates = currentRates,
+        )
+    }
+
+    suspend fun snoozeInstallmentByDays(installmentId: Long, days: Long = 1L): Boolean {
+        val existing = dao.getInstallmentByIdOnce(installmentId) ?: return false
+        dao.updateInstallmentDueDate(installmentId, existing.dueDateEpochDay + days)
+        resyncDebtSummaryDatesAndTotal(existing.debtId)
+        return true
+    }
+
+    suspend fun updateInstallment(
+        installmentId: Long,
+        newAmount: Double,
+        newDueDateEpochDay: Long,
+        markPaid: Boolean = false,
+        currentRates: ExchangeRateState? = null,
+    ): InstallmentToggleOutcome {
+        val existing = dao.getInstallmentByIdOnce(installmentId)
+        dao.updateInstallmentAmountAndDate(
+            installmentId = installmentId,
+            amount = roundTwoDecimals(newAmount.coerceAtLeast(0.0)),
+            dueDateEpochDay = newDueDateEpochDay,
+            isAmountPending = false,
+        )
+        if (markPaid) {
+            dao.setInstallmentPaid(
+                installmentId = installmentId,
+                isPaid = true,
+                paidAtMillis = System.currentTimeMillis(),
+            )
+        }
+        if (existing != null) {
+            if (markPaid) {
+                maybeRollNextRecurringCycle(existing.debtId)
+            }
+            resyncDebtSummaryDatesAndTotal(existing.debtId)
+            if (markPaid) {
+                return maybeAutoUpdateArchiveState(
+                    debtId = existing.debtId,
+                    markPaid = true,
+                    currentRates = currentRates,
+                )
+            }
+        }
+        return InstallmentToggleOutcome()
+    }
+
+    private suspend fun resyncDebtSummaryDatesAndTotal(debtId: Long) {
+        val allForDebt = dao.getInstallmentsForDebtOnce(debtId)
+        if (allForDebt.isEmpty()) return
+        val updatedTotal = roundTwoDecimals(allForDebt.sumOf { it.amount })
+        val updatedFirstDue = allForDebt.minOf { it.dueDateEpochDay }
+        val updatedMaturity = allForDebt.maxOf { it.dueDateEpochDay }
+        dao.updateDebtSummaryDatesAndTotal(
+            debtId = debtId,
+            totalAmount = updatedTotal,
+            firstDueDateEpochDay = updatedFirstDue,
+            maturityDateEpochDay = updatedMaturity,
+        )
+    }
+
+    private suspend fun resolveRateSnapshot(currentRates: ExchangeRateState?): QuadRates {
+        val cached = reminderPreferences.getCachedRatesOnce()
+        val usd = currentRates?.usdToTry?.takeIf { it > 0.0 }
+            ?: cached?.usdToTry?.takeIf { it > 0.0 }
+        val eur = currentRates?.eurToTry?.takeIf { it > 0.0 }
+            ?: cached?.eurToTry?.takeIf { it > 0.0 }
+        val goldGram = currentRates?.goldGramTry?.takeIf { it > 0.0 }
+            ?: cached?.goldGramTry?.takeIf { it > 0.0 }
+        val goldQuarter = currentRates?.goldQuarterTry?.takeIf { it > 0.0 }
+            ?: goldGram?.let { it * LedgerCurrency.QUARTER_GOLD_GRAMS }
+        return QuadRates(
+            usd = usd?.let { roundTwoDecimals(it) },
+            eur = eur?.let { roundTwoDecimals(it) },
+            goldGram = goldGram?.let { roundTwoDecimals(it) },
+            goldQuarter = goldQuarter?.let { roundTwoDecimals(it) },
+        )
+    }
+
+    private suspend fun maybeAutoUpdateArchiveState(
+        debtId: Long,
+        markPaid: Boolean,
+        currentRates: ExchangeRateState?,
+    ): InstallmentToggleOutcome {
+        val dwi = dao.getDebtWithInstallmentsByIdOnce(debtId) ?: return InstallmentToggleOutcome()
+        val debt = dwi.debt
+        if (debt.isOpenEndedRecurring) return InstallmentToggleOutcome()
+
+        val allPaid = dwi.installments.isNotEmpty() && dwi.installments.all { it.isPaid }
+        if (markPaid && allPaid && !debt.isArchived) {
+            val snap = resolveRateSnapshot(currentRates)
+            val today = DateUtils.todayEpochDay()
+            dao.updateDebtArchiveState(
+                debtId = debt.id,
+                isArchived = true,
+                archivedAtEpochDay = today,
+                archivedUsdRate = snap.usd ?: debt.archivedUsdRate,
+                archivedEurRate = snap.eur ?: debt.archivedEurRate,
+                archivedGoldGramRate = snap.goldGram ?: debt.archivedGoldGramRate,
+                archivedGoldQuarterRate = snap.goldQuarter ?: debt.archivedGoldQuarterRate,
+            )
+            return InstallmentToggleOutcome(
+                transition = ArchiveTransition.AUTO_ARCHIVED,
+                debtTitle = debt.title,
+            )
+        } else if (!markPaid && debt.isArchived) {
+            dao.updateDebtArchiveState(
+                debtId = debt.id,
+                isArchived = false,
+                archivedAtEpochDay = debt.archivedAtEpochDay,
+                archivedUsdRate = debt.archivedUsdRate,
+                archivedEurRate = debt.archivedEurRate,
+                archivedGoldGramRate = debt.archivedGoldGramRate,
+                archivedGoldQuarterRate = debt.archivedGoldQuarterRate,
+            )
+            return InstallmentToggleOutcome(
+                transition = ArchiveTransition.AUTO_RESTORED,
+                debtTitle = debt.title,
+            )
+        }
+        return InstallmentToggleOutcome()
+    }
+
+    suspend fun updateDebtArchiveRates(
+        debtId: Long,
+        archivedAtEpochDay: Long?,
+        usdRate: Double?,
+        eurRate: Double?,
+        goldGramRate: Double?,
+        goldQuarterRate: Double?,
+    ) {
+        val dwi = dao.getDebtWithInstallmentsByIdOnce(debtId) ?: return
+        val debt = dwi.debt
+        dao.updateDebtArchiveState(
+            debtId = debt.id,
+            isArchived = debt.isArchived,
+            archivedAtEpochDay = archivedAtEpochDay ?: debt.archivedAtEpochDay ?: DateUtils.todayEpochDay(),
+            archivedUsdRate = usdRate?.takeIf { it > 0.0 }?.let { roundTwoDecimals(it) },
+            archivedEurRate = eurRate?.takeIf { it > 0.0 }?.let { roundTwoDecimals(it) },
+            archivedGoldGramRate = goldGramRate?.takeIf { it > 0.0 }?.let { roundTwoDecimals(it) },
+            archivedGoldQuarterRate = goldQuarterRate?.takeIf { it > 0.0 }?.let { roundTwoDecimals(it) },
+        )
+    }
+
+    suspend fun setDebtArchived(
+        debtId: Long,
+        archived: Boolean,
+        currentRates: ExchangeRateState? = null,
+    ) {
+        val dwi = dao.getDebtWithInstallmentsByIdOnce(debtId) ?: return
+        val debt = dwi.debt
+        if (archived) {
+            val snap = resolveRateSnapshot(currentRates)
+            dao.updateDebtArchiveState(
+                debtId = debt.id,
+                isArchived = true,
+                archivedAtEpochDay = debt.archivedAtEpochDay ?: DateUtils.todayEpochDay(),
+                archivedUsdRate = debt.archivedUsdRate ?: snap.usd,
+                archivedEurRate = debt.archivedEurRate ?: snap.eur,
+                archivedGoldGramRate = debt.archivedGoldGramRate ?: snap.goldGram,
+                archivedGoldQuarterRate = debt.archivedGoldQuarterRate ?: snap.goldQuarter,
+            )
+        } else {
+            dao.updateDebtArchiveState(
+                debtId = debt.id,
+                isArchived = false,
+                archivedAtEpochDay = debt.archivedAtEpochDay,
+                archivedUsdRate = debt.archivedUsdRate,
+                archivedEurRate = debt.archivedEurRate,
+                archivedGoldGramRate = debt.archivedGoldGramRate,
+                archivedGoldQuarterRate = debt.archivedGoldQuarterRate,
+            )
+        }
+    }
+
+    private data class QuadRates(
+        val usd: Double?,
+        val eur: Double?,
+        val goldGram: Double?,
+        val goldQuarter: Double?,
+    )
+
+    suspend fun addNextRecurringCycle(debtId: Long): Boolean {
+        val dwi = dao.getDebtWithInstallmentsByIdOnce(debtId) ?: return false
+        val debt = dwi.debt
+        if (debt.planType != PlanType.MONTHLY_RECURRING) return false
+        val sorted = dwi.sortedInstallments
+        val latest = sorted.lastOrNull()
+        val anchorDay = DateUtils.toDateParts(debt.firstDueDateEpochDay).day
+        val nextDue = if (latest != null) {
+            DateUtils.addMonthsAnchored(anchorDay, latest.dueDateEpochDay, 1)
+        } else {
+            DateUtils.addMonthsAnchored(anchorDay, debt.firstDueDateEpochDay, 1)
+        }
+        val isCard = debt.category == DebtCategory.CREDIT_CARD
+        val nextAmount = when {
+            isCard -> 0.0
+            latest != null && latest.amount > 0.0 -> latest.amount
+            else -> debt.principalAmount.coerceAtLeast(0.0)
+        }
+        val nextNumber = (sorted.maxOfOrNull { it.installmentNumber } ?: 0) + 1
+        dao.insertInstallments(
+            listOf(
+                InstallmentEntity(
+                    debtId = debt.id,
+                    installmentNumber = nextNumber,
+                    totalInstallments = nextNumber,
+                    amount = roundTwoDecimals(nextAmount),
+                    dueDateEpochDay = nextDue,
+                    isPaid = false,
+                    paidAtMillis = null,
+                    isAmountPending = isCard,
+                )
+            )
+        )
+        val refreshed = dao.getInstallmentsForDebtOnce(debt.id)
+        dao.updateDebt(
+            debt.copy(
+                installmentCount = refreshed.size,
+                firstDueDateEpochDay = refreshed.minOfOrNull { it.dueDateEpochDay } ?: debt.firstDueDateEpochDay,
+                maturityDateEpochDay = refreshed.maxOfOrNull { it.dueDateEpochDay } ?: nextDue,
+                totalAmount = roundTwoDecimals(refreshed.sumOf { it.amount }),
+            )
+        )
+        return true
+    }
+
+    private suspend fun maybeRollNextRecurringCycle(debtId: Long) {
+        val dwi = dao.getDebtWithInstallmentsByIdOnce(debtId) ?: return
+        val debt = dwi.debt
+        // Only auto-roll continuous monthly cycles: Credit Cards and Subscriptions/Bills.
+        // Overdraft (KMH) closes cleanly when its balance is paid; user can add a new cycle manually anytime.
+        val shouldAutoRoll = debt.planType == PlanType.MONTHLY_RECURRING &&
+            (debt.category == DebtCategory.CREDIT_CARD || debt.category == DebtCategory.SUBSCRIPTION_BILL)
+        if (!shouldAutoRoll) return
+        val hasAnyUnpaid = dwi.installments.any { !it.isPaid }
+        if (!hasAnyUnpaid) {
+            addNextRecurringCycle(debtId)
+        }
+    }
+
+    private suspend fun maybeCleanupOrphanRecurringCycle(
+        debtId: Long,
+        unpaidTarget: InstallmentEntity,
+    ) {
+        val dwi = dao.getDebtWithInstallmentsByIdOnce(debtId) ?: return
+        val debt = dwi.debt
+        val isAutoRollType = debt.planType == PlanType.MONTHLY_RECURRING &&
+            (debt.category == DebtCategory.CREDIT_CARD || debt.category == DebtCategory.SUBSCRIPTION_BILL)
+        if (!isAutoRollType) return
+
+        val sorted = dwi.sortedInstallments
+        val unpaidList = sorted.filter { !it.isPaid }
+        if (unpaidList.size < 2) return
+
+        val latest = sorted.lastOrNull() ?: return
+        val isTrailingAutoCreated = latest.id != unpaidTarget.id &&
+            !latest.isPaid &&
+            latest.paidAtMillis == null &&
+            latest.dueDateEpochDay > unpaidTarget.dueDateEpochDay &&
+            (latest.isAmountPending ||
+                (debt.category == DebtCategory.SUBSCRIPTION_BILL &&
+                    kotlin.math.abs(latest.amount - unpaidTarget.amount) < 0.01))
+
+        if (!isTrailingAutoCreated) return
+
+        dao.deleteInstallmentById(latest.id)
+        val refreshed = dao.getInstallmentsForDebtOnce(debt.id)
+        if (refreshed.isNotEmpty()) {
+            dao.updateDebt(
+                debt.copy(
+                    installmentCount = refreshed.size,
+                    firstDueDateEpochDay = refreshed.minOf { it.dueDateEpochDay },
+                    maturityDateEpochDay = refreshed.maxOf { it.dueDateEpochDay },
+                    totalAmount = roundTwoDecimals(refreshed.sumOf { it.amount }),
+                )
+            )
+        }
+    }
+
+    suspend fun updateDebtRenewal(
+        debtId: Long,
+        renewalCategory: AnnualExpenseCategory?,
+        renewalDateEpochDay: Long?,
+        renewalWarningDaysBefore: Int,
+    ) {
+        val hasRenewal = renewalCategory != null && renewalDateEpochDay != null
+        dao.updateDebtRenewal(
+            debtId = debtId,
+            renewalPolicyType = if (hasRenewal) renewalCategory!!.name else "",
+            renewalDateEpochDay = if (hasRenewal) renewalDateEpochDay else null,
+            renewalWarningDaysBefore = if (hasRenewal) {
+                if (renewalWarningDaysBefore > 0) renewalWarningDaysBefore else renewalCategory!!.legalRenewalWindowDays
+            } else {
+                0
+            },
+        )
+    }
+
+    suspend fun updateDebtInterest(
+        debtId: Long,
+        principalAmount: Double,
+        monthlyInterestRate: Double,
+        includeKkdfBsmv: Boolean,
+        originalTermMonths: Int,
+        priorPaidInstallments: Int,
+    ) {
+        dao.updateDebtInterest(
+            debtId = debtId,
+            principalAmount = roundTwoDecimals(principalAmount.coerceAtLeast(0.0)),
+            monthlyInterestRate = monthlyInterestRate.coerceAtLeast(0.0),
+            includeKkdfBsmv = includeKkdfBsmv,
+            originalTermMonths = originalTermMonths.coerceAtLeast(0),
+            priorPaidInstallments = priorPaidInstallments.coerceAtLeast(0),
+        )
+    }
+
+    suspend fun deleteDebt(debtId: Long) {
+        dao.deleteDebtById(debtId)
+    }
+
+    suspend fun addIncome(
+        title: String,
+        source: String,
+        category: IncomeCategory,
+        frequency: IncomeFrequency,
+        amount: Double,
+        dateEpochDay: Long,
+        notes: String,
+    ): Long {
+        val income = IncomeEntity(
+            title = title.trim(),
+            source = source.trim(),
+            category = category,
+            frequency = frequency,
+            amount = roundTwoDecimals(amount),
+            dateEpochDay = dateEpochDay,
+            isActive = true,
+            notes = notes.trim(),
+        )
+        return dao.insertIncome(income)
+    }
+
+    suspend fun updateIncome(
+        existing: IncomeEntity,
+        title: String,
+        source: String,
+        category: IncomeCategory,
+        frequency: IncomeFrequency,
+        amount: Double,
+        dateEpochDay: Long,
+        notes: String,
+    ) {
+        dao.updateIncome(
+            existing.copy(
+                title = title.trim(),
+                source = source.trim(),
+                category = category,
+                frequency = frequency,
+                amount = roundTwoDecimals(amount),
+                dateEpochDay = dateEpochDay,
+                notes = notes.trim(),
+            )
+        )
+    }
+
+    suspend fun setIncomeActive(incomeId: Long, isActive: Boolean) {
+        dao.setIncomeActive(incomeId, isActive)
+    }
+
+    suspend fun deleteIncome(incomeId: Long) {
+        dao.deleteIncomeById(incomeId)
+    }
+
+    suspend fun addSavingsGoal(
+        title: String,
+        currency: GoalCurrency,
+        targetAmount: Double,
+        currentAmount: Double,
+        targetDateEpochDay: Long?,
+        notes: String,
+    ): Long {
+        val goal = SavingsGoalEntity(
+            title = title.trim(),
+            currency = currency,
+            targetAmount = roundTwoDecimals(targetAmount),
+            currentAmount = roundTwoDecimals(currentAmount.coerceAtLeast(0.0)),
+            targetDateEpochDay = targetDateEpochDay,
+            notes = notes.trim(),
+        )
+        return dao.insertSavingsGoal(goal)
+    }
+
+    suspend fun updateSavingsGoal(
+        existing: SavingsGoalEntity,
+        title: String,
+        currency: GoalCurrency,
+        targetAmount: Double,
+        currentAmount: Double,
+        targetDateEpochDay: Long?,
+        notes: String,
+    ) {
+        dao.updateSavingsGoal(
+            existing.copy(
+                title = title.trim(),
+                currency = currency,
+                targetAmount = roundTwoDecimals(targetAmount),
+                currentAmount = roundTwoDecimals(currentAmount.coerceAtLeast(0.0)),
+                targetDateEpochDay = targetDateEpochDay,
+                notes = notes.trim(),
+            )
+        )
+    }
+
+    suspend fun addContributionToGoal(goal: SavingsGoalEntity, delta: Double) {
+        val updated = roundTwoDecimals((goal.currentAmount + delta).coerceAtLeast(0.0))
+        dao.updateSavingsGoalAmount(goal.id, updated)
+    }
+
+    suspend fun deleteSavingsGoal(goalId: Long) {
+        dao.deleteSavingsGoalById(goalId)
+    }
+
+    // Personal Ledger CRUD
+    suspend fun addPersonalLedger(
+        personName: String,
+        direction: LedgerDirection,
+        currency: LedgerCurrency,
+        amount: Double,
+        dueDateEpochDay: Long?,
+        notes: String,
+    ): Long {
+        return dao.insertPersonalLedger(
+            PersonalLedgerEntity(
+                personName = personName.trim(),
+                direction = direction,
+                currency = currency,
+                amount = roundTwoDecimals(amount),
+                dueDateEpochDay = dueDateEpochDay,
+                isSettled = false,
+                notes = notes.trim(),
+            )
+        )
+    }
+
+    suspend fun updatePersonalLedger(
+        existing: PersonalLedgerEntity,
+        personName: String,
+        direction: LedgerDirection,
+        currency: LedgerCurrency,
+        amount: Double,
+        dueDateEpochDay: Long?,
+        notes: String,
+    ) {
+        dao.updatePersonalLedger(
+            existing.copy(
+                personName = personName.trim(),
+                direction = direction,
+                currency = currency,
+                amount = roundTwoDecimals(amount),
+                dueDateEpochDay = dueDateEpochDay,
+                notes = notes.trim(),
+            )
+        )
+    }
+
+    suspend fun setPersonalLedgerSettled(entryId: Long, settled: Boolean) {
+        dao.setPersonalLedgerSettled(entryId, settled)
+    }
+
+    suspend fun deletePersonalLedger(entryId: Long) {
+        dao.deletePersonalLedgerById(entryId)
+    }
+
+    // Annual / Periodic Expenses CRUD
+    suspend fun addAnnualExpense(
+        title: String,
+        category: AnnualExpenseCategory,
+        recurrence: AnnualRecurrence,
+        amount: Double,
+        nextDueDateEpochDay: Long,
+        warningDaysBefore: Int,
+        tags: List<String>,
+        notes: String,
+    ): Long {
+        return dao.insertAnnualExpense(
+            AnnualExpenseEntity(
+                title = title.trim(),
+                category = category,
+                recurrence = recurrence,
+                amount = roundTwoDecimals(amount),
+                nextDueDateEpochDay = nextDueDateEpochDay,
+                warningDaysBefore = if (warningDaysBefore > 0) warningDaysBefore else category.legalRenewalWindowDays,
+                tags = TagUtils.serializeTags(tags),
+                notes = notes.trim(),
+            )
+        )
+    }
+
+    suspend fun updateAnnualExpense(
+        existing: AnnualExpenseEntity,
+        title: String,
+        category: AnnualExpenseCategory,
+        recurrence: AnnualRecurrence,
+        amount: Double,
+        nextDueDateEpochDay: Long,
+        warningDaysBefore: Int,
+        tags: List<String>,
+        notes: String,
+    ) {
+        dao.updateAnnualExpense(
+            existing.copy(
+                title = title.trim(),
+                category = category,
+                recurrence = recurrence,
+                amount = roundTwoDecimals(amount),
+                nextDueDateEpochDay = nextDueDateEpochDay,
+                warningDaysBefore = if (warningDaysBefore > 0) warningDaysBefore else category.legalRenewalWindowDays,
+                tags = TagUtils.serializeTags(tags),
+                notes = notes.trim(),
+            )
+        )
+    }
+
+    suspend fun markAnnualExpensePaidAndAdvance(expense: AnnualExpenseEntity): Long {
+        val nextDue = DateUtils.addMonths(expense.nextDueDateEpochDay, expense.recurrence.monthsPerCycle)
+        dao.updateAnnualExpenseDueDate(expense.id, nextDue)
+        return nextDue
+    }
+
+    suspend fun restoreAnnualExpenseDueDate(expenseId: Long, previousDueDateEpochDay: Long) {
+        dao.updateAnnualExpenseDueDate(expenseId, previousDueDateEpochDay)
+    }
+
+    suspend fun deleteAnnualExpense(expenseId: Long) {
+        dao.deleteAnnualExpenseById(expenseId)
+    }
+
+    // Savings Assets (Gold, Silver, Platinum, Jewelry, FX & Cash) CRUD
+    suspend fun addSavingsAsset(
+        title: String,
+        assetType: SavingsAssetType,
+        quantity: Double,
+        purchaseUnitPriceTry: Double?,
+        customUnitPriceTry: Double?,
+        locationOrCustody: String,
+        notes: String,
+    ): Long {
+        return dao.insertSavingsAsset(
+            SavingsAssetEntity(
+                title = title.trim(),
+                assetType = assetType,
+                quantity = roundFourDecimals(quantity.coerceAtLeast(0.0)),
+                purchaseUnitPriceTry = purchaseUnitPriceTry?.takeIf { it > 0.0 }?.let { roundTwoDecimals(it) },
+                customUnitPriceTry = customUnitPriceTry?.takeIf { it > 0.0 }?.let { roundTwoDecimals(it) },
+                locationOrCustody = locationOrCustody.trim(),
+                notes = notes.trim(),
+            )
+        )
+    }
+
+    suspend fun updateSavingsAsset(
+        existing: SavingsAssetEntity,
+        title: String,
+        assetType: SavingsAssetType,
+        quantity: Double,
+        purchaseUnitPriceTry: Double?,
+        customUnitPriceTry: Double?,
+        locationOrCustody: String,
+        notes: String,
+    ) {
+        dao.updateSavingsAsset(
+            existing.copy(
+                title = title.trim(),
+                assetType = assetType,
+                quantity = roundFourDecimals(quantity.coerceAtLeast(0.0)),
+                purchaseUnitPriceTry = purchaseUnitPriceTry?.takeIf { it > 0.0 }?.let { roundTwoDecimals(it) },
+                customUnitPriceTry = customUnitPriceTry?.takeIf { it > 0.0 }?.let { roundTwoDecimals(it) },
+                locationOrCustody = locationOrCustody.trim(),
+                notes = notes.trim(),
+            )
+        )
+    }
+
+    suspend fun deleteSavingsAsset(assetId: Long) {
+        dao.deleteSavingsAssetById(assetId)
+    }
+
+    // -------------------------------------------------------------------------
+    // Encrypted Financial Info & IBAN Vault CRUD (AES-256-GCM via AndroidKeyStore)
+    // -------------------------------------------------------------------------
+    suspend fun addVaultItem(
+        title: String,
+        category: VaultCategory,
+        institution: String,
+        primaryValue: String,
+        secondaryValue: String = "",
+        notes: String = "",
+        linkedDebtId: Long? = null,
+        linkedAnnualExpenseId: Long? = null,
+        isFavorite: Boolean = false,
+    ): Long = withContext(Dispatchers.IO) {
+        val cleanPrimary = if (category == VaultCategory.IBAN_BANK) {
+            VaultValidator.formatIban(primaryValue)
+        } else {
+            primaryValue.trim()
+        }
+        val cleanSecondary = secondaryValue.trim()
+        val cleanNotes = notes.trim()
+        val now = System.currentTimeMillis()
+        dao.insertVaultItem(
+            VaultItemEntity(
+                title = title.trim(),
+                category = category,
+                institution = institution.trim(),
+                encryptedPrimaryValue = cryptoVault.encrypt(cleanPrimary),
+                encryptedSecondaryValue = if (cleanSecondary.isBlank()) "" else cryptoVault.encrypt(cleanSecondary),
+                maskedPreview = VaultValidator.buildMaskedPreview(category, cleanPrimary),
+                encryptedNotes = if (cleanNotes.isBlank()) "" else cryptoVault.encrypt(cleanNotes),
+                linkedDebtId = linkedDebtId,
+                linkedAnnualExpenseId = linkedAnnualExpenseId,
+                isFavorite = isFavorite,
+                createdAtMillis = now,
+                updatedAtMillis = now,
+            ),
+        )
+    }
+
+    suspend fun updateVaultItem(
+        existing: VaultItemEntity,
+        title: String,
+        category: VaultCategory,
+        institution: String,
+        primaryValue: String,
+        secondaryValue: String = "",
+        notes: String = "",
+        linkedDebtId: Long? = null,
+        linkedAnnualExpenseId: Long? = null,
+        isFavorite: Boolean = existing.isFavorite,
+    ) = withContext(Dispatchers.IO) {
+        val cleanPrimary = if (category == VaultCategory.IBAN_BANK) {
+            VaultValidator.formatIban(primaryValue)
+        } else {
+            primaryValue.trim()
+        }
+        val cleanSecondary = secondaryValue.trim()
+        val cleanNotes = notes.trim()
+        dao.updateVaultItem(
+            existing.copy(
+                title = title.trim(),
+                category = category,
+                institution = institution.trim(),
+                encryptedPrimaryValue = cryptoVault.encrypt(cleanPrimary),
+                encryptedSecondaryValue = if (cleanSecondary.isBlank()) "" else cryptoVault.encrypt(cleanSecondary),
+                maskedPreview = VaultValidator.buildMaskedPreview(category, cleanPrimary),
+                encryptedNotes = if (cleanNotes.isBlank()) "" else cryptoVault.encrypt(cleanNotes),
+                linkedDebtId = linkedDebtId,
+                linkedAnnualExpenseId = linkedAnnualExpenseId,
+                isFavorite = isFavorite,
+                updatedAtMillis = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    fun decryptVaultItem(entity: VaultItemEntity): DecryptedVaultItem {
+        fun decryptField(raw: String): String = when (val res = cryptoVault.decrypt(raw)) {
+            is SecretDecryptResult.Success -> res.plainText
+            SecretDecryptResult.Empty, SecretDecryptResult.Corrupted -> ""
+        }
+        return DecryptedVaultItem(
+            id = entity.id,
+            title = entity.title,
+            category = entity.category,
+            institution = entity.institution,
+            primaryValue = decryptField(entity.encryptedPrimaryValue),
+            secondaryValue = decryptField(entity.encryptedSecondaryValue),
+            maskedPreview = entity.maskedPreview,
+            notes = decryptField(entity.encryptedNotes),
+            linkedDebtId = entity.linkedDebtId,
+            linkedAnnualExpenseId = entity.linkedAnnualExpenseId,
+            isFavorite = entity.isFavorite,
+            createdAtMillis = entity.createdAtMillis,
+            updatedAtMillis = entity.updatedAtMillis,
+        )
+    }
+
+    suspend fun setVaultItemFavorite(vaultItemId: Long, isFavorite: Boolean) {
+        dao.setVaultItemFavorite(vaultItemId, isFavorite, System.currentTimeMillis())
+    }
+
+    suspend fun deleteVaultItem(vaultItemId: Long) {
+        dao.deleteVaultItemById(vaultItemId)
+    }
+
+    // -------------------------------------------------------------------------
+    // Stock Portfolios, Transactions & Quote Cache CRUD
+    // -------------------------------------------------------------------------
+    suspend fun addStockPortfolio(
+        name: String,
+        colorKey: String,
+        description: String = "",
+    ): Long {
+        val current = dao.getAllStockPortfoliosOnce()
+        val nextOrder = (current.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        return dao.insertStockPortfolio(
+            StockPortfolioEntity(
+                name = name.trim(),
+                colorKey = colorKey,
+                description = description.trim(),
+                sortOrder = nextOrder,
+            ),
+        )
+    }
+
+    suspend fun updateStockPortfolio(
+        existing: StockPortfolioEntity,
+        name: String,
+        colorKey: String,
+        description: String = "",
+    ) {
+        dao.updateStockPortfolio(
+            existing.copy(
+                name = name.trim(),
+                colorKey = colorKey,
+                description = description.trim(),
+            ),
+        )
+    }
+
+    suspend fun deleteStockPortfolio(portfolioId: Long) {
+        dao.deleteStockPortfolioById(portfolioId)
+    }
+
+    suspend fun addStockTransaction(
+        portfolioId: Long,
+        symbol: String,
+        displayCode: String,
+        companyName: String,
+        market: StockMarket,
+        currency: StockCurrency,
+        type: StockTransactionType,
+        quantity: Double = 0.0,
+        unitPrice: Double = 0.0,
+        commission: Double = 0.0,
+        splitMultiplier: Double = 1.0,
+        dividendTotalNet: Double = 0.0,
+        dividendPerShare: Double = 0.0,
+        transactionDateEpochDay: Long,
+        notes: String = "",
+    ): Long {
+        val canonicalSymbol = symbol.trim().uppercase()
+        val cleanDisplay = displayCode.trim().uppercase().ifBlank { canonicalSymbol.substringBefore(".") }
+        return dao.insertStockTransaction(
+            StockTransactionEntity(
+                portfolioId = portfolioId,
+                symbol = canonicalSymbol,
+                displayCode = cleanDisplay,
+                companyName = companyName.trim(),
+                market = market,
+                currency = currency,
+                type = type,
+                quantity = roundFourDecimals(quantity.coerceAtLeast(0.0)),
+                unitPrice = roundFourDecimals(unitPrice.coerceAtLeast(0.0)),
+                commission = roundTwoDecimals(commission.coerceAtLeast(0.0)),
+                splitMultiplier = if (type == StockTransactionType.SPLIT_BONUS) {
+                    splitMultiplier.coerceAtLeast(0.0001)
+                } else {
+                    1.0
+                },
+                dividendTotalNet = roundTwoDecimals(dividendTotalNet.coerceAtLeast(0.0)),
+                dividendPerShare = roundFourDecimals(dividendPerShare.coerceAtLeast(0.0)),
+                transactionDateEpochDay = transactionDateEpochDay,
+                notes = notes.trim(),
+            ),
+        )
+    }
+
+    suspend fun updateStockTransaction(
+        existing: StockTransactionEntity,
+        type: StockTransactionType,
+        quantity: Double,
+        unitPrice: Double,
+        commission: Double,
+        splitMultiplier: Double,
+        dividendTotalNet: Double,
+        dividendPerShare: Double,
+        transactionDateEpochDay: Long,
+        notes: String,
+    ) {
+        dao.updateStockTransaction(
+            existing.copy(
+                type = type,
+                quantity = roundFourDecimals(quantity.coerceAtLeast(0.0)),
+                unitPrice = roundFourDecimals(unitPrice.coerceAtLeast(0.0)),
+                commission = roundTwoDecimals(commission.coerceAtLeast(0.0)),
+                splitMultiplier = if (type == StockTransactionType.SPLIT_BONUS) {
+                    splitMultiplier.coerceAtLeast(0.0001)
+                } else {
+                    1.0
+                },
+                dividendTotalNet = roundTwoDecimals(dividendTotalNet.coerceAtLeast(0.0)),
+                dividendPerShare = roundFourDecimals(dividendPerShare.coerceAtLeast(0.0)),
+                transactionDateEpochDay = transactionDateEpochDay,
+                notes = notes.trim(),
+            ),
+        )
+    }
+
+    suspend fun deleteStockTransaction(transactionId: Long) {
+        dao.deleteStockTransactionById(transactionId)
+    }
+
+    suspend fun deleteStockPositionInPortfolio(portfolioId: Long, symbol: String) {
+        dao.deleteStockTransactionsForSymbolInPortfolio(portfolioId, symbol.trim().uppercase())
+    }
+
+    suspend fun searchStockSymbols(query: String): List<StockSearchResult> =
+        stockMarketService.searchSymbols(query)
+
+    suspend fun refreshStockQuote(
+        symbol: String,
+        range: String = "1y",
+        overwriteManualOverride: Boolean = false,
+    ): Result<StockQuoteCacheEntity> {
+        val canonical = symbol.trim().uppercase()
+        val existing = dao.getStockQuoteBySymbolOnce(canonical)
+        if (existing != null && existing.isManualOverride && !overwriteManualOverride) {
+            return Result.success(existing)
+        }
+        val res = stockMarketService.fetchQuoteAndHistory(symbol = canonical, range = range)
+        res.onSuccess { quote ->
+            dao.upsertStockQuote(quote)
+        }
+        return res
+    }
+
+    suspend fun refreshAllPortfolioQuotes(
+        forceRefresh: Boolean = false,
+        range: String = "1y",
+    ): Int {
+        val allTxs = dao.getAllStockTransactionsOnce()
+        val symbols = allTxs.map { it.symbol.trim().uppercase() }.filter { it.isNotBlank() }.distinct()
+        if (symbols.isEmpty()) return 0
+        val existingMap = dao.getAllStockQuotesOnce().associateBy { it.symbol.uppercase() }
+        val refreshed = stockMarketService.refreshQuotesBatch(
+            symbols = symbols,
+            existingCache = existingMap,
+            forceRefresh = forceRefresh,
+            range = range,
+        )
+        if (refreshed.isNotEmpty()) {
+            dao.upsertStockQuotes(refreshed)
+        }
+        return refreshed.size
+    }
+
+    suspend fun setManualStockPriceOverride(
+        symbol: String,
+        displayCode: String,
+        companyName: String,
+        market: StockMarket,
+        currency: StockCurrency,
+        manualPrice: Double,
+    ) {
+        val canonical = symbol.trim().uppercase()
+        val existing = dao.getStockQuoteBySymbolOnce(canonical)
+        val updated = (existing ?: StockQuoteCacheEntity(
+            symbol = canonical,
+            displayCode = displayCode.ifBlank { canonical.substringBefore(".") },
+            companyName = companyName,
+            market = market,
+            currency = currency,
+            regularMarketPrice = manualPrice,
+        )).copy(
+            regularMarketPrice = roundFourDecimals(manualPrice.coerceAtLeast(0.0)),
+            previousClose = existing?.previousClose ?: manualPrice,
+            changePercent = 0.0,
+            lastUpdatedMillis = System.currentTimeMillis(),
+            isManualOverride = true,
+        )
+        dao.upsertStockQuote(updated)
+    }
+
+    suspend fun clearManualStockPriceOverride(symbol: String): Result<StockQuoteCacheEntity> {
+        return refreshStockQuote(symbol = symbol, overwriteManualOverride = true)
+    }
+
+    suspend fun exportBackupJson(
+        includePersonalization: Boolean = true,
+        includeVault: Boolean = false,
+    ): String {
+        val debts = dao.getAllDebtsWithInstallmentsOnce()
+        val incomes = dao.getAllIncomesOnce()
+        val goals = dao.getAllSavingsGoalsOnce()
+        val ledger = dao.getAllPersonalLedgerOnce()
+        val annual = dao.getAllAnnualExpensesOnce()
+        val assets = dao.getAllSavingsAssetsOnce()
+        val portfolios = dao.getAllStockPortfoliosOnce()
+        val stockTxs = dao.getAllStockTransactionsOnce()
+
+        val debtIdToIndex = debts.mapIndexed { idx, dwi -> dwi.debt.id to idx }.toMap()
+        val annualIdToIndex = annual.mapIndexed { idx, exp -> exp.id to idx }.toMap()
+        val portfolioIdToIndex = portfolios.mapIndexed { idx, p -> p.id to idx }.toMap()
+
+        val backupVaultItems = if (includeVault) {
+            dao.getAllVaultItemsOnce().map { entity ->
+                val dec = decryptVaultItem(entity)
+                BackupVaultItem(
+                    title = dec.title,
+                    category = dec.category,
+                    institution = dec.institution,
+                    primaryValue = dec.primaryValue,
+                    secondaryValue = dec.secondaryValue,
+                    maskedPreview = dec.maskedPreview,
+                    notes = dec.notes,
+                    linkedDebtIndex = entity.linkedDebtId?.let { debtIdToIndex[it] },
+                    linkedAnnualExpenseIndex = entity.linkedAnnualExpenseId?.let { annualIdToIndex[it] },
+                    isFavorite = dec.isFavorite,
+                    createdAtMillis = dec.createdAtMillis,
+                    updatedAtMillis = dec.updatedAtMillis,
+                )
+            }
+        } else {
+            emptyList()
+        }
+
+        val backupPortfolios = portfolios.map { p ->
+            BackupStockPortfolio(
+                name = p.name,
+                colorKey = p.colorKey,
+                description = p.description,
+                sortOrder = p.sortOrder,
+                createdAtMillis = p.createdAtMillis,
+            )
+        }
+        val backupStockTxs = stockTxs.mapNotNull { tx ->
+            val pIdx = portfolioIdToIndex[tx.portfolioId] ?: return@mapNotNull null
+            BackupStockTransaction(
+                portfolioIndex = pIdx,
+                symbol = tx.symbol,
+                displayCode = tx.displayCode,
+                companyName = tx.companyName,
+                market = tx.market,
+                currency = tx.currency,
+                type = tx.type,
+                quantity = tx.quantity,
+                unitPrice = tx.unitPrice,
+                commission = tx.commission,
+                splitMultiplier = tx.splitMultiplier,
+                dividendTotalNet = tx.dividendTotalNet,
+                dividendPerShare = tx.dividendPerShare,
+                transactionDateEpochDay = tx.transactionDateEpochDay,
+                notes = tx.notes,
+                createdAtMillis = tx.createdAtMillis,
+            )
+        }
+
+        val personalization = if (includePersonalization) {
+            reminderPreferences.getPersonalizationOnce()
+        } else {
+            null
+        }
+        return BackupManager.exportToJson(
+            debts = debts,
+            incomes = incomes,
+            goals = goals,
+            personalLedger = ledger,
+            annualExpenses = annual,
+            savingsAssets = assets,
+            personalization = personalization,
+            vaultItems = backupVaultItems,
+            stockPortfolios = backupPortfolios,
+            stockTransactions = backupStockTxs,
+            includeVault = includeVault,
+        )
+    }
+
+    suspend fun exportCsv(): String {
+        val debts = dao.getAllDebtsWithInstallmentsOnce()
+        val incomes = dao.getAllIncomesOnce()
+        val goals = dao.getAllSavingsGoalsOnce()
+        val ledger = dao.getAllPersonalLedgerOnce()
+        val annual = dao.getAllAnnualExpensesOnce()
+        val assets = dao.getAllSavingsAssetsOnce()
+        val portfolios = dao.getAllStockPortfoliosOnce()
+        val stockTxs = dao.getAllStockTransactionsOnce()
+        return BackupManager.exportToCsv(
+            debts = debts,
+            incomes = incomes,
+            goals = goals,
+            personalLedger = ledger,
+            annualExpenses = annual,
+            savingsAssets = assets,
+            stockPortfolios = portfolios,
+            stockTransactions = stockTxs,
+        )
+    }
+
+    fun parseBackupJson(rawJson: String): Result<BackupPayload> =
+        BackupManager.parseBackupJson(rawJson)
+
+    suspend fun applyBackupPayload(
+        payload: BackupPayload,
+        applyPersonalization: Boolean,
+    ): Int {
+        val encryptedVaultTriples = if (payload.hasVaultSection) {
+            payload.vaultItems.map { item ->
+                val cleanPrimary = if (item.category == VaultCategory.IBAN_BANK) {
+                    VaultValidator.formatIban(item.primaryValue)
+                } else {
+                    item.primaryValue.trim()
+                }
+                val cleanSecondary = item.secondaryValue.trim()
+                val cleanNotes = item.notes.trim()
+                val preview = item.maskedPreview.ifBlank {
+                    VaultValidator.buildMaskedPreview(item.category, cleanPrimary)
+                }
+                val entity = VaultItemEntity(
+                    title = item.title,
+                    category = item.category,
+                    institution = item.institution,
+                    encryptedPrimaryValue = cryptoVault.encrypt(cleanPrimary),
+                    encryptedSecondaryValue = if (cleanSecondary.isBlank()) "" else cryptoVault.encrypt(cleanSecondary),
+                    maskedPreview = preview,
+                    encryptedNotes = if (cleanNotes.isBlank()) "" else cryptoVault.encrypt(cleanNotes),
+                    linkedDebtId = null,
+                    linkedAnnualExpenseId = null,
+                    isFavorite = item.isFavorite,
+                    createdAtMillis = item.createdAtMillis,
+                    updatedAtMillis = item.updatedAtMillis,
+                )
+                Triple(entity, item.linkedDebtIndex, item.linkedAnnualExpenseIndex)
+            }
+        } else {
+            emptyList()
+        }
+
+        val portfolioEntities = payload.stockPortfolios.map { p ->
+            StockPortfolioEntity(
+                name = p.name,
+                colorKey = p.colorKey,
+                description = p.description,
+                sortOrder = p.sortOrder,
+                createdAtMillis = p.createdAtMillis,
+            )
+        }
+        val txWithPortfolioIndex = payload.stockTransactions.map { tx ->
+            StockTransactionEntity(
+                portfolioId = 0L,
+                symbol = tx.symbol,
+                displayCode = tx.displayCode,
+                companyName = tx.companyName,
+                market = tx.market,
+                currency = tx.currency,
+                type = tx.type,
+                quantity = tx.quantity,
+                unitPrice = tx.unitPrice,
+                commission = tx.commission,
+                splitMultiplier = tx.splitMultiplier,
+                dividendTotalNet = tx.dividendTotalNet,
+                dividendPerShare = tx.dividendPerShare,
+                transactionDateEpochDay = tx.transactionDateEpochDay,
+                notes = tx.notes,
+                createdAtMillis = tx.createdAtMillis,
+            ) to tx.portfolioIndex
+        }
+
+        dao.replaceAllData(
+            debtsWithInstallments = payload.debts,
+            incomes = payload.incomes,
+            goals = payload.goals,
+            ledgerEntries = payload.personalLedger,
+            annualExpenses = payload.annualExpenses,
+            savingsAssets = payload.savingsAssets,
+            vaultItemsWithIndices = encryptedVaultTriples,
+            stockPortfolios = portfolioEntities,
+            stockTransactionsWithPortfolioIndex = txWithPortfolioIndex,
+            replaceVaultItems = payload.hasVaultSection,
+        )
+        if (applyPersonalization && payload.personalization != null) {
+            reminderPreferences.applyBackupPersonalization(payload.personalization)
+        }
+        return payload.totalFinancialRecords
+    }
+
+    suspend fun importBackupJson(
+        rawJson: String,
+        applyPersonalization: Boolean = false,
+    ): Result<Int> {
+        val parsed = BackupManager.parseBackupJson(rawJson)
+        return parsed.mapCatching { payload ->
+            applyBackupPayload(payload, applyPersonalization = applyPersonalization)
+        }
+    }
+
+    /**
+     * Authenticated Panic Wipe: permanently erases all Room tables, DataStore prefs,
+     * AndroidKeyStore keys, scheduled reminder work, and app caches.
+     */
+    suspend fun panicWipeAllData(appContext: Context) = withContext(Dispatchers.IO) {
+        dao.wipeAllTables()
+        reminderPreferences.clearAllPreferencesAndVault()
+        BiometricAuthHelper.resetBiometricKey()
+        runCatching { ReminderScheduler.cancelAllWork(appContext) }
+        runCatching { appContext.cacheDir?.deleteRecursively() }
+        runCatching { appContext.codeCacheDir?.deleteRecursively() }
+    }
+
+    suspend fun getCachedExchangeRatesOnce(): CachedExchangeRates? =
+        reminderPreferences.getCachedRatesOnce()
+
+    suspend fun fetchAndCacheExchangeRates(): Result<CachedExchangeRates> {
+        val previous = reminderPreferences.getCachedRatesOnce()
+        val spreadPercent = runCatching {
+            reminderPreferences.getPersonalizationOnce().goldSpreadPercent
+        }.getOrDefault(0.0)
+        val result = exchangeRateService.fetchLiveTryRates(
+            previousCached = previous,
+            goldSpreadPercent = spreadPercent,
+        )
+        result.onSuccess { rates ->
+            reminderPreferences.saveCachedRates(rates)
+        }
+        return result
+    }
+
+    private fun roundTwoDecimals(value: Double): Double =
+        (value * 100.0).roundToLong() / 100.0
+
+    private fun roundFourDecimals(value: Double): Double =
+        (value * 10_000.0).roundToLong() / 10_000.0
+}

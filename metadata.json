@@ -1,0 +1,6 @@
+{
+  "name": "VadePlan",
+  "description": "Kredi, ek hesap, nakit avans ve kredi kartı borçları için vade bazlı ödeme planı hatırlatıcı ve aylık özet rapor uygulaması.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
