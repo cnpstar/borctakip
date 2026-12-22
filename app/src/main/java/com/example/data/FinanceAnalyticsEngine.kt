@@ -5,6 +5,7 @@ import com.example.data.model.DebtWithInstallments
 import com.example.data.model.ExchangeRateState
 import com.example.data.model.IncomeCategory
 import com.example.data.model.IncomeEntity
+import com.example.data.model.IncomeFrequency
 import com.example.data.model.InstallmentWithDebt
 import com.example.data.model.LedgerCurrency
 import com.example.data.model.PersonalLedgerEntity
@@ -116,7 +117,11 @@ object FinanceAnalyticsEngine {
         customPaydayOfMonth: Int?,
         todayEpochDay: Long = DateUtils.todayEpochDay(),
     ): PaydayBufferSummary {
-        val activeSalary = incomes.firstOrNull { it.isActive && it.category == IncomeCategory.SALARY }
+        val activeSalary = incomes.firstOrNull {
+            it.isActive &&
+                it.category == IncomeCategory.SALARY &&
+                it.frequency == IncomeFrequency.MONTHLY_RECURRING
+        }
         val salaryDay = activeSalary?.let { DateUtils.toDateParts(it.dateEpochDay).day }
         val resolvedPayday = customPaydayOfMonth ?: salaryDay ?: 15
         val isAuto = customPaydayOfMonth == null && salaryDay != null
@@ -206,8 +211,10 @@ object FinanceAnalyticsEngine {
         dtiWarningPercent: Int = 40,
         dtiCriticalPercent: Int = 60,
     ): FinancialHealthReport {
-        val warnRatio = dtiWarningPercent.coerceIn(20, 75) / 100.0
-        val critRatio = dtiCriticalPercent.coerceIn(dtiWarningPercent + 10, 95) / 100.0
+        val safeWarn = dtiWarningPercent.coerceIn(20, 75)
+        val safeCrit = dtiCriticalPercent.coerceIn(safeWarn + 10, 95)
+        val warnRatio = safeWarn / 100.0
+        val critRatio = safeCrit / 100.0
 
         // 1. Overdue discipline (0..35)
         val overdueScore = when {
@@ -269,9 +276,9 @@ object FinanceAnalyticsEngine {
             if (monthIncome <= 0.0 && monthPlannedDebt > 0.0) {
                 add("Aylık gelirini eklersen borç/gelir dengeni net ölçüp +12 puana kadar kazanabilirsin.")
             } else if (dtiLevel == DtiAlertLevel.CRITICAL && dtiPct != null) {
-                add("Borç/gelir oranın %$dtiPct ile kritik eşiğini (%$dtiCriticalPercent) aştı; simülatörle erken kapatma planı oluştur.")
+                add("Borç/gelir oranın %$dtiPct ile kritik eşiğini (%$safeCrit) aştı; simülatörle erken kapatma planı oluştur.")
             } else if (dtiLevel == DtiAlertLevel.WARNING && dtiPct != null) {
-                add("Borç/gelir oranın %$dtiPct ile uyarı eşiğini (%$dtiWarningPercent) geçti; yeni borç alırken dikkatli ol.")
+                add("Borç/gelir oranın %$dtiPct ile uyarı eşiğini (%$safeWarn) geçti; yeni borç alırken dikkatli ol.")
             }
             if (savingsGoals.isEmpty()) {
                 add("Bir birikim hedefi veya yıllık gider yedeği ekleyerek finansal yastığını güçlendirebilirsin.")
@@ -324,7 +331,7 @@ object FinanceAnalyticsEngine {
         annualExpenses: List<AnnualExpenseEntity>,
         currentMonth: YearMonthKey = DateUtils.currentYearMonth(),
     ): TagCostSummary {
-        val matchedDebts = debts.filter { TagUtils.hasTag(it.debt.tags, tag) }
+        val matchedDebts = debts.filter { !it.debt.isArchived && TagUtils.hasTag(it.debt.tags, tag) }
         val matchedAnnual = annualExpenses.filter { TagUtils.hasTag(it.tags, tag) }
 
         val monthlyFromDebts = matchedDebts.sumOf { dwi ->
@@ -348,7 +355,7 @@ object FinanceAnalyticsEngine {
                     ym >= yearlyWindowStart && ym <= yearlyWindowEnd
                 }
                 .sumOf { it.amount }
-            if (dwi.debt.isOpenEndedRecurring && dwi.installments.count { !it.isPaid } <= 1) {
+            if (dwi.debt.isOpenEndedRecurring) {
                 val monthlyRef = dwi.nextUnpaidInstallment?.amount
                     ?.takeIf { it > 0.0 }
                     ?: dwi.sortedInstallments.lastOrNull { it.amount > 0.0 }?.amount

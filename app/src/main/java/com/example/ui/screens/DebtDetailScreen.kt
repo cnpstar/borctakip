@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -72,6 +74,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +84,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.mutableIntStateOf
 import com.example.data.DateUtils
@@ -98,6 +102,9 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.accentColor
 import com.example.ui.components.icon
 import com.example.ui.components.maskedCurrency
+import com.example.ui.components.vadeEntrance
+import com.example.ui.components.vadePressScale
+import com.example.ui.components.vadeTapScale
 import com.example.ui.theme.AmountBodyStyle
 import com.example.ui.theme.AmountTitleStyle
 import com.example.ui.theme.LocalVadeColors
@@ -135,11 +142,14 @@ fun DebtDetailScreen(
         InterestCalculator.computeDebtCostBreakdown(debtWithInstallments)
     }
 
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    var showEditRenewalDialog by remember { mutableStateOf(false) }
-    var showEditInterestDialog by remember { mutableStateOf(false) }
-    var showEditArchiveRatesDialog by remember { mutableStateOf(false) }
-    var editingInstallment by remember { mutableStateOf<InstallmentEntity?>(null) }
+    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
+    var showEditRenewalDialog by rememberSaveable { mutableStateOf(false) }
+    var showEditInterestDialog by rememberSaveable { mutableStateOf(false) }
+    var showEditArchiveRatesDialog by rememberSaveable { mutableStateOf(false) }
+    var editingInstallmentId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val editingInstallment = remember(editingInstallmentId, installments) {
+        editingInstallmentId?.let { id -> installments.firstOrNull { it.id == id } }
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -157,6 +167,7 @@ fun DebtDetailScreen(
                             text = debt.title,
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = debt.category.titleTr,
@@ -204,19 +215,27 @@ fun DebtDetailScreen(
             )
         },
     ) { innerPadding ->
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            item(key = "detail_overview") {
-                Surface(
-                    shape = MaterialTheme.shapes.extraLarge,
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 680.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item(key = "detail_overview") {
+                    Surface(
+                        shape = MaterialTheme.shapes.extraLarge,
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .vadeEntrance(0),
+                    ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -389,11 +408,14 @@ fun DebtDetailScreen(
 
                         Spacer(modifier = Modifier.height(12.dp))
 
+                        val editBtnInteraction = remember { MutableInteractionSource() }
                         OutlinedButton(
                             onClick = onEditDebt,
+                            interactionSource = editBtnInteraction,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
+                                .vadeTapScale(editBtnInteraction)
                                 .testTag("detail_edit_debt_card_btn"),
                         ) {
                             Icon(
@@ -787,12 +809,14 @@ fun DebtDetailScreen(
                                                             style = MaterialTheme.typography.labelLarge,
                                                             fontWeight = FontWeight.SemiBold,
                                                             maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
                                                         )
                                                         Text(
                                                             text = "${vItem.category.shortTitleTr} · ${vItem.maskedPreview}",
                                                             style = MaterialTheme.typography.labelSmall,
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                             maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
                                                         )
                                                     }
                                                     IconButton(
@@ -882,7 +906,10 @@ fun DebtDetailScreen(
                 Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.medium)
+                        .vadePressScale { editingInstallmentId = inst.id },
                 ) {
                     Row(
                         modifier = Modifier
@@ -964,7 +991,7 @@ fun DebtDetailScreen(
                         }
 
                         IconButton(
-                            onClick = { editingInstallment = inst },
+                            onClick = { editingInstallmentId = inst.id },
                             modifier = Modifier.testTag("edit_inst_btn_${inst.id}"),
                         ) {
                             Icon(
@@ -978,7 +1005,7 @@ fun DebtDetailScreen(
                         IconButton(
                             onClick = {
                                 if (isPendingStatement) {
-                                    editingInstallment = inst
+                                    editingInstallmentId = inst.id
                                 } else {
                                     onToggleInstallmentPaid(inst.id, !inst.isPaid)
                                 }
@@ -998,6 +1025,7 @@ fun DebtDetailScreen(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -1034,10 +1062,10 @@ fun DebtDetailScreen(
         EditInstallmentDialog(
             installment = inst,
             displayNumber = debt.displayInstallmentNumber(inst),
-            onDismiss = { editingInstallment = null },
+            onDismiss = { editingInstallmentId = null },
             onSave = { newAmount, newDueDate, markPaid ->
                 onUpdateInstallment(inst.id, newAmount, newDueDate, markPaid)
-                editingInstallment = null
+                editingInstallmentId = null
             },
         )
     }

@@ -1,5 +1,6 @@
 package com.example.ui.sheets
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -93,47 +94,47 @@ fun EditDebtSheet(
     val existingUnpaid = remember(debtWithInstallments) {
         debtWithInstallments.sortedInstallments.filter { !it.isPaid }
     }
-    val initialTags = remember(debt.tags) { TagUtils.parseTags(debt.tags) }
+    val initialTags = remember(debt.id, debt.tags) { TagUtils.parseTags(debt.tags) }
 
     // Metadata state
-    var title by remember { mutableStateOf(debt.title) }
-    var institution by remember { mutableStateOf(debt.institution) }
-    var category by remember { mutableStateOf(debt.category) }
-    var planType by remember { mutableStateOf(debt.planType) }
-    var reminderDays by remember { mutableIntStateOf(debt.reminderDaysBefore) }
-    var isAutoPay by remember { mutableStateOf(debt.isAutoPay) }
-    var tagsText by remember { mutableStateOf(initialTags.joinToString(", ")) }
-    var notes by remember { mutableStateOf(debt.notes) }
+    var title by remember(debt.id) { mutableStateOf(debt.title) }
+    var institution by remember(debt.id) { mutableStateOf(debt.institution) }
+    var category by remember(debt.id) { mutableStateOf(debt.category) }
+    var planType by remember(debt.id) { mutableStateOf(debt.planType) }
+    var reminderDays by remember(debt.id) { mutableIntStateOf(debt.reminderDaysBefore) }
+    var isAutoPay by remember(debt.id) { mutableStateOf(debt.isAutoPay) }
+    var tagsText by remember(debt.id) { mutableStateOf(initialTags.joinToString(", ")) }
+    var notes by remember(debt.id) { mutableStateOf(debt.notes) }
 
     // Schedule restructuring state
-    var updateSchedule by remember { mutableStateOf(false) }
-    var preservePaidInstallments by remember { mutableStateOf(true) }
-    var amountInputMode by remember {
-        mutableStateOf(
-            if (debt.planType == PlanType.INSTALLMENT) AmountInputMode.TOTAL_DEBT else AmountInputMode.TOTAL_DEBT
-        )
-    }
+    var updateSchedule by remember(debt.id) { mutableStateOf(false) }
+    var preservePaidInstallments by remember(debt.id) { mutableStateOf(true) }
+    var amountInputMode by remember(debt.id) { mutableStateOf(AmountInputMode.TOTAL_DEBT) }
 
     val defaultUnpaidCount = existingUnpaid.size.coerceAtLeast(1)
     val defaultRemainingAmount = existingUnpaid.sumOf { it.amount }.takeIf { it > 0.0 } ?: debt.totalAmount
     val defaultFirstUnpaidEpochDay = existingUnpaid.firstOrNull()?.dueDateEpochDay ?: debt.firstDueDateEpochDay
 
-    var scheduleAmountText by remember { mutableStateOf(formatEditNumber(defaultRemainingAmount)) }
-    var scheduleCountText by remember { mutableStateOf(defaultUnpaidCount.toString()) }
-    var scheduleFirstDueEpochDay by remember { mutableLongStateOf(defaultFirstUnpaidEpochDay) }
-    var principalText by remember {
-        mutableStateOf(if (debt.principalAmount > 0.0) formatEditNumber(debt.principalAmount) else "")
+    var scheduleAmountText by remember(debt.id) { mutableStateOf(formatEditNumber(defaultRemainingAmount)) }
+    var scheduleCountText by remember(debt.id) { mutableStateOf(defaultUnpaidCount.toString()) }
+    var scheduleFirstDueEpochDay by remember(debt.id) { mutableLongStateOf(defaultFirstUnpaidEpochDay) }
+    val initialPrincipalText = remember(debt.id) {
+        if (debt.principalAmount > 0.0) formatEditNumber(debt.principalAmount) else ""
     }
-    var monthlyRateText by remember {
-        mutableStateOf(if (debt.monthlyInterestRate > 0.0) formatEditNumber(debt.monthlyInterestRate) else "")
+    val initialRateText = remember(debt.id) {
+        if (debt.monthlyInterestRate > 0.0) formatEditNumber(debt.monthlyInterestRate) else ""
     }
-    var includeKkdfBsmv by remember { mutableStateOf(debt.includeKkdfBsmv) }
-    var originalTermText by remember {
-        mutableStateOf(if (debt.originalTermMonths > 0) debt.originalTermMonths.toString() else "")
+    val initialOriginalTermText = remember(debt.id) {
+        if (debt.originalTermMonths > 0) debt.originalTermMonths.toString() else ""
     }
-    var priorPaidText by remember {
-        mutableStateOf(if (debt.priorPaidInstallments > 0) debt.priorPaidInstallments.toString() else "")
+    val initialPriorPaidText = remember(debt.id) {
+        if (debt.priorPaidInstallments > 0) debt.priorPaidInstallments.toString() else ""
     }
+    var principalText by remember(debt.id) { mutableStateOf(initialPrincipalText) }
+    var monthlyRateText by remember(debt.id) { mutableStateOf(initialRateText) }
+    var includeKkdfBsmv by remember(debt.id) { mutableStateOf(debt.includeKkdfBsmv) }
+    var originalTermText by remember(debt.id) { mutableStateOf(initialOriginalTermText) }
+    var priorPaidText by remember(debt.id) { mutableStateOf(initialPriorPaidText) }
 
     var showDatePicker by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -145,12 +146,20 @@ fun EditDebtSheet(
         else -> ScheduleRestructureMode.FULL_REBUILD
     }
 
-    val parsedScheduleAmount = parseEditDecimal(scheduleAmountText) ?: 0.0
+    val isPrincipalAsScheduleAmount = updateSchedule &&
+        planType == PlanType.INSTALLMENT &&
+        amountInputMode == AmountInputMode.PRINCIPAL_WITH_INTEREST
+
+    val parsedScheduleAmount = DateUtils.parseTurkishDouble(scheduleAmountText) ?: 0.0
     val parsedScheduleCount = scheduleCountText.trim().toIntOrNull()?.coerceIn(1, 240) ?: 1
-    val parsedMonthlyRate = parseEditDecimal(monthlyRateText)?.coerceAtLeast(0.0) ?: 0.0
-    val parsedPrincipal = parseEditDecimal(principalText)?.coerceAtLeast(0.0) ?: 0.0
-    val parsedOriginalTerm = originalTermText.trim().toIntOrNull()?.coerceAtLeast(0) ?: debt.originalTermMonths
-    val parsedPriorPaid = priorPaidText.trim().toIntOrNull()?.coerceAtLeast(0) ?: debt.priorPaidInstallments
+    val parsedMonthlyRate = DateUtils.parseTurkishDecimal(monthlyRateText)?.coerceAtLeast(0.0) ?: 0.0
+    val parsedPrincipal = if (isPrincipalAsScheduleAmount) {
+        parsedScheduleAmount.coerceAtLeast(0.0)
+    } else {
+        DateUtils.parseTurkishDouble(principalText)?.coerceAtLeast(0.0) ?: 0.0
+    }
+    val parsedOriginalTerm = originalTermText.trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
+    val parsedPriorPaid = priorPaidText.trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
 
     val previewPlan = remember(
         debtWithInstallments,
@@ -212,8 +221,14 @@ fun EditDebtSheet(
         category != debt.category ||
         planType != debt.planType ||
         reminderDays != debt.reminderDaysBefore ||
+        isAutoPay != debt.isAutoPay ||
         tagsText != initialTags.joinToString(", ") ||
         notes != debt.notes ||
+        principalText != initialPrincipalText ||
+        monthlyRateText != initialRateText ||
+        includeKkdfBsmv != debt.includeKkdfBsmv ||
+        originalTermText != initialOriginalTermText ||
+        priorPaidText != initialPriorPaidText ||
         updateSchedule
 
     val sheetState = rememberGuardedModalSheetState(
@@ -236,6 +251,9 @@ fun EditDebtSheet(
         sheetState = sheetState,
         dragHandle = null,
     ) {
+        BackHandler(enabled = hasUnsavedChanges) {
+            showDiscardDialog = true
+        }
         Column(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
@@ -332,7 +350,7 @@ fun EditDebtSheet(
                                         modifier = Modifier.size(16.dp),
                                     )
                                 },
-                                modifier = Modifier.testTag("edit_debt_cat_${cat.name.lowercase()}"),
+                                modifier = Modifier.testTag("edit_debt_cat_${cat.name.lowercase(Locale.US)}"),
                             )
                         }
                     }
@@ -458,13 +476,55 @@ fun EditDebtSheet(
                     )
                 }
 
-                // Section 2: Schedule & Amount Restructuring
+                // Section 2: Interest, Principal & Schedule Restructuring
                 FormSectionCard(
                     title = "Tutar, Vade & Taksit Planı",
-                    subtitle = "Tutar veya taksit sayısını yeniden yapılandırmak için açın",
+                    subtitle = "Faiz / anapara bilgilerini güncelleyin veya taksit planını yeniden yapılandırın",
                     icon = Icons.Filled.Payments,
                     accentColor = MaterialTheme.colorScheme.primary,
                 ) {
+                    if (category != DebtCategory.SUBSCRIPTION_BILL) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (!isPrincipalAsScheduleAmount) {
+                                OutlinedTextField(
+                                    value = principalText,
+                                    onValueChange = { principalText = it },
+                                    label = { Text("Anapara (₺)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            OutlinedTextField(
+                                value = monthlyRateText,
+                                onValueChange = { monthlyRateText = it },
+                                label = { Text("Aylık Faiz (%)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "KKDF + BSMV (%30 vergi) dahil et",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(
+                                checked = includeKkdfBsmv,
+                                onCheckedChange = { includeKkdfBsmv = it },
+                            )
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -480,7 +540,7 @@ fun EditDebtSheet(
                                 text = if (updateSchedule) {
                                     "Taksit planı yeni tutar ve vadeye göre yeniden hesaplanacak"
                                 } else {
-                                    "Kapalı: Yalnızca ad, kategori, etiket ve notlar güncellenir"
+                                    "Kapalı: Mevcut taksit tutarları korunur; meta veriler, anapara ve faiz güncellenir"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -601,7 +661,7 @@ fun EditDebtSheet(
                                         selected = planType == pt,
                                         onClick = { planType = pt },
                                         label = { Text(pt.titleTr) },
-                                        modifier = Modifier.testTag("edit_debt_plan_${pt.name.lowercase()}"),
+                                        modifier = Modifier.testTag("edit_debt_plan_${pt.name.lowercase(Locale.US)}"),
                                     )
                                 }
                             }
@@ -623,7 +683,7 @@ fun EditDebtSheet(
                                             selected = amountInputMode == mode,
                                             onClick = { amountInputMode = mode },
                                             label = { Text(mode.titleTr) },
-                                            modifier = Modifier.testTag("edit_debt_amt_mode_${mode.name.lowercase()}"),
+                                            modifier = Modifier.testTag("edit_debt_amt_mode_${mode.name.lowercase(Locale.US)}"),
                                         )
                                     }
                                 }
@@ -675,46 +735,6 @@ fun EditDebtSheet(
                                         .fillMaxWidth()
                                         .testTag("edit_debt_count_input"),
                                 )
-                            }
-
-                            if (category != DebtCategory.SUBSCRIPTION_BILL) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    OutlinedTextField(
-                                        value = principalText,
-                                        onValueChange = { principalText = it },
-                                        label = { Text("Anapara (₺)") },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    OutlinedTextField(
-                                        value = monthlyRateText,
-                                        onValueChange = { monthlyRateText = it },
-                                        label = { Text("Aylık Faiz (%)") },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "KKDF + BSMV (%30 vergi) dahil et",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Switch(
-                                        checked = includeKkdfBsmv,
-                                        onCheckedChange = { includeKkdfBsmv = it },
-                                    )
-                                }
                             }
 
                             if (planType == PlanType.INSTALLMENT) {
@@ -842,7 +862,7 @@ fun EditDebtSheet(
                         return@SheetBottomSaveBar
                     }
                     if (updateSchedule) {
-                        val amt = parseEditDecimal(scheduleAmountText)
+                        val amt = DateUtils.parseTurkishDouble(scheduleAmountText)
                         if (amt == null || amt <= 0.0) {
                             errorMessage = "Lütfen geçerli bir tutar girin."
                             return@SheetBottomSaveBar
@@ -930,17 +950,6 @@ private fun parseTagInput(raw: String): List<String> =
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .distinct()
-
-private fun parseEditDecimal(raw: String): Double? {
-    val trimmed = raw.trim().replace(" ", "")
-    if (trimmed.isEmpty()) return null
-    val normalized = if (trimmed.contains(',') && trimmed.contains('.')) {
-        trimmed.replace(".", "").replace(',', '.')
-    } else {
-        trimmed.replace(',', '.')
-    }
-    return normalized.toDoubleOrNull()
-}
 
 private fun formatEditNumber(value: Double): String {
     return if (kotlin.math.abs(value - value.toLong().toDouble()) < 0.0001) {

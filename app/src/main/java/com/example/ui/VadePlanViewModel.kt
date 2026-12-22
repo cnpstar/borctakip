@@ -12,10 +12,16 @@ import com.example.data.DebtPayoffSimulator
 import com.example.data.FinanceAnalyticsEngine
 import com.example.data.FinancialHealthReport
 import com.example.data.InterestCalculator
+import com.example.data.MilestoneEngine
+import com.example.data.MilestonesSummary
+import com.example.data.MonthlyPdfReportGenerator
 import com.example.data.PaydayBufferSummary
 import com.example.data.PayoffSimulationResult
 import com.example.data.PayoffStrategy
+import com.example.data.PdfReportInput
 import com.example.data.PortfolioSummary
+import com.example.data.SmartEntryKind
+import com.example.data.SmartParsedEntry
 import com.example.data.StockPortfolioCalculator
 import com.example.data.TagCostSummary
 import com.example.data.YearMonthKey
@@ -28,6 +34,7 @@ import com.example.data.model.AmountInputMode
 import com.example.data.model.AnnualExpenseCategory
 import com.example.data.model.AnnualExpenseEntity
 import com.example.data.model.AnnualRecurrence
+import com.example.data.model.AppIconStyle
 import com.example.data.model.AppThemeMode
 import com.example.data.model.BillingCycleMode
 import com.example.data.model.BiometricRelockTimeout
@@ -88,16 +95,22 @@ import com.example.data.repository.InstallmentToggleOutcome
 import com.example.notifications.ReminderNotificationHelper
 import com.example.notifications.ReminderScheduler
 import com.example.security.BiometricAuthHelper
+import com.example.security.BiometricLockController
 import com.example.security.EncryptedBackupManager
+import com.example.ui.components.FinancialFeedbackEvent
 import com.example.widget.VadePlanWidgetProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 enum class ScheduleStatusFilter(val labelTr: String) {
     ALL("Tümü"),
@@ -304,6 +317,8 @@ data class VadePlanUiState(
     val allStocksSummary: PortfolioSummary = PortfolioSummary(),
     val activeStockPortfolioSummary: PortfolioSummary = PortfolioSummary(),
     val totalCombinedNetAssetsTry: Double = 0.0,
+    val netWorthTry: Double = 0.0,
+    val milestones: MilestonesSummary = MilestonesSummary(emptyList(), 0, 8, "Başlangıç"),
     val isRefreshingStockQuotes: Boolean = false,
     val lastStockQuotesUpdatedMillis: Long = 0L,
 )
@@ -351,6 +366,11 @@ class VadePlanViewModel(
     private val appContext: Context,
     private val geminiService: GeminiFinancialService = GeminiFinancialService(),
 ) : ViewModel() {
+
+    val lockController = BiometricLockController()
+    private val _feedbackEvents = MutableSharedFlow<FinancialFeedbackEvent>(extraBufferCapacity = 8)
+    val feedbackEvents: SharedFlow<FinancialFeedbackEvent> = _feedbackEvents.asSharedFlow()
+    private val aiReportParseCache = ConcurrentHashMap<Long, Pair<String, AiFinancialReport?>>()
 
     private val categoryFilter = MutableStateFlow<DebtCategory?>(null)
     private val incomeCategoryFilter = MutableStateFlow<IncomeCategory?>(null)
@@ -459,8 +479,18 @@ class VadePlanViewModel(
         geminiKeyTestState,
         repository.aiAnalysisHistory,
     ) { focus, advisor, test, historyEntities ->
+        val activeIds = historyEntities.mapTo(HashSet(historyEntities.size)) { it.id }
+        aiReportParseCache.keys.retainAll(activeIds)
         val savedItems = historyEntities.mapNotNull { entity ->
-            AiFinancialReport.fromStorageJson(entity.reportJson)?.let { report ->
+            val cached = aiReportParseCache[entity.id]
+            val parsed = if (cached != null && cached.first == entity.reportJson) {
+                cached.second
+            } else {
+                AiFinancialReport.fromStorageJson(entity.reportJson).also {
+                    aiReportParseCache[entity.id] = entity.reportJson to it
+                }
+            }
+            parsed?.let { report ->
                 SavedAiAnalysisItem(
                     id = entity.id,
                     report = report.copy(generatedAtMillis = entity.createdAtMillis),
@@ -529,7 +559,14 @@ class VadePlanViewModel(
                 currentSettings.enabled && extended.weeklyDigestEnabled && personalization.notificationChannels.weeklyDigestEnabled,
             )
             if (personalization.billingCycleMode == BillingCycleMode.PAYDAY_CYCLE) {
-                val payday = extended.customPaydayOfMonth ?: 15
+                val firstSalaryDay = uiState.value.incomes
+                    .firstOrNull {
+                        it.isActive &&
+                            it.category == IncomeCategory.SALARY &&
+                            it.frequency == IncomeFrequency.MONTHLY_RECURRING
+                    }
+                    ?.let { DateUtils.toDateParts(it.dateEpochDay).day }
+                val payday = extended.customPaydayOfMonth ?: firstSalaryDay ?: 15
                 reportMonth.value = DateUtils.currentBillingYearMonth(
                     todayEpochDay = DateUtils.todayEpochDay(),
                     mode = BillingCycleMode.PAYDAY_CYCLE,
@@ -742,6 +779,17 @@ class VadePlanViewModel(
                 priorPaidInstallments = priorPaidInstallments,
                 creditCardStatementMode = creditCardStatementMode,
             )
+            val createdAmount = when (amountInputMode) {
+                AmountInputMode.PER_INSTALLMENT -> amountValue * installmentCount.coerceAtLeast(1)
+                AmountInputMode.PRINCIPAL_WITH_INTEREST -> principalAmount.takeIf { it > 0.0 } ?: amountValue
+                AmountInputMode.TOTAL_DEBT -> amountValue
+            }.coerceAtLeast(0.0)
+            _feedbackEvents.tryEmit(
+                FinancialFeedbackEvent.DebtCreated(
+                    title = title.trim().ifBlank { "Yeni Borç" },
+                    amountTry = createdAmount,
+                )
+            )
             val settings = repository.getReminderSettingsOnce()
             ReminderScheduler.scheduleDailyCheck(appContext, settings)
             VadePlanWidgetProvider.requestUpdate(appContext)
@@ -795,8 +843,28 @@ class VadePlanViewModel(
         onComplete: (Boolean) -> Unit = {},
     ) {
         viewModelScope.launch {
+            val previousDebt = uiState.value.debts.firstOrNull { it.debt.id == debtId }
+            val previousRemaining = previousDebt?.remainingTotal ?: 0.0
             val ok = repository.updateDebtWithSchedule(debtId, request)
             if (ok) {
+                if (request.restructureMode != com.example.data.ScheduleRestructureMode.METADATA_ONLY) {
+                    val estimatedNewRemaining = when (request.amountInputMode) {
+                        AmountInputMode.PER_INSTALLMENT ->
+                            request.scheduleAmountValue * request.scheduleInstallmentCount.coerceAtLeast(1)
+                        AmountInputMode.PRINCIPAL_WITH_INTEREST ->
+                            request.principalAmount.takeIf { it > 0.0 } ?: request.scheduleAmountValue
+                        AmountInputMode.TOTAL_DEBT -> request.scheduleAmountValue
+                    }
+                    val delta = estimatedNewRemaining - previousRemaining
+                    if (delta > 0.5) {
+                        _feedbackEvents.tryEmit(
+                            FinancialFeedbackEvent.DebtIncreased(
+                                title = request.title.trim().ifBlank { previousDebt?.debt?.title ?: "Borç" },
+                                deltaTry = delta,
+                            )
+                        )
+                    }
+                }
                 val settings = repository.getReminderSettingsOnce()
                 ReminderScheduler.scheduleDailyCheck(appContext, settings)
                 VadePlanWidgetProvider.requestUpdate(appContext)
@@ -1028,11 +1096,35 @@ class VadePlanViewModel(
         onOutcome: (InstallmentToggleOutcome) -> Unit = {},
     ) {
         viewModelScope.launch {
+            val matchedDebt = uiState.value.debts.firstOrNull { dwi ->
+                dwi.installments.any { it.id == installmentId }
+            }
+            val matchedInst = matchedDebt?.installments?.firstOrNull { it.id == installmentId }
             val outcome = repository.toggleInstallmentPaid(
                 installmentId = installmentId,
                 markPaid = markPaid,
                 currentRates = exchangeRateState.value,
             )
+            if (markPaid) {
+                if (outcome.transition == com.example.data.repository.ArchiveTransition.AUTO_ARCHIVED) {
+                    val remainingOtherActive = uiState.value.activeDebts.count {
+                        it.debt.id != matchedDebt?.debt?.id && it.debt.category != DebtCategory.SUBSCRIPTION_BILL
+                    }
+                    _feedbackEvents.tryEmit(
+                        FinancialFeedbackEvent.DebtPaidOff(
+                            debtTitle = outcome.debtTitle.ifBlank { matchedDebt?.debt?.title ?: "Borç" },
+                            allDebtsCleared = remainingOtherActive == 0,
+                        )
+                    )
+                } else if (matchedInst != null && matchedInst.amount > 0.0) {
+                    _feedbackEvents.tryEmit(
+                        FinancialFeedbackEvent.PaymentMade(
+                            title = outcome.debtTitle.ifBlank { matchedDebt?.debt?.title ?: "Ödeme" },
+                            amountTry = matchedInst.amount,
+                        )
+                    )
+                }
+            }
             VadePlanWidgetProvider.requestUpdate(appContext)
             onOutcome(outcome)
         }
@@ -1046,6 +1138,12 @@ class VadePlanViewModel(
         onOutcome: (InstallmentToggleOutcome) -> Unit = {},
     ) {
         viewModelScope.launch {
+            val matchedDebt = uiState.value.debts.firstOrNull { dwi ->
+                dwi.installments.any { it.id == installmentId }
+            }
+            val matchedInst = matchedDebt?.installments?.firstOrNull { it.id == installmentId }
+            val prevAmount = matchedInst?.amount ?: 0.0
+            val wasPaid = matchedInst?.isPaid == true
             val outcome = repository.updateInstallment(
                 installmentId = installmentId,
                 newAmount = newAmount,
@@ -1053,6 +1151,35 @@ class VadePlanViewModel(
                 markPaid = markPaid,
                 currentRates = exchangeRateState.value,
             )
+            when {
+                markPaid && outcome.transition == com.example.data.repository.ArchiveTransition.AUTO_ARCHIVED -> {
+                    val remainingOtherActive = uiState.value.activeDebts.count {
+                        it.debt.id != matchedDebt?.debt?.id && it.debt.category != DebtCategory.SUBSCRIPTION_BILL
+                    }
+                    _feedbackEvents.tryEmit(
+                        FinancialFeedbackEvent.DebtPaidOff(
+                            debtTitle = outcome.debtTitle.ifBlank { matchedDebt?.debt?.title ?: "Borç" },
+                            allDebtsCleared = remainingOtherActive == 0,
+                        )
+                    )
+                }
+                markPaid && newAmount > 0.0 -> {
+                    _feedbackEvents.tryEmit(
+                        FinancialFeedbackEvent.PaymentMade(
+                            title = outcome.debtTitle.ifBlank { matchedDebt?.debt?.title ?: "Ödeme" },
+                            amountTry = newAmount,
+                        )
+                    )
+                }
+                !wasPaid && newAmount > prevAmount + 0.5 -> {
+                    _feedbackEvents.tryEmit(
+                        FinancialFeedbackEvent.DebtIncreased(
+                            title = matchedDebt?.debt?.title ?: "Taksit",
+                            deltaTry = newAmount - prevAmount,
+                        )
+                    )
+                }
+            }
             VadePlanWidgetProvider.requestUpdate(appContext)
             onOutcome(outcome)
         }
@@ -1086,11 +1213,23 @@ class VadePlanViewModel(
         onComplete: () -> Unit = {},
     ) {
         viewModelScope.launch {
+            val targetTitle = uiState.value.debts.firstOrNull { it.debt.id == debtId }?.debt?.title.orEmpty()
             repository.setDebtArchived(
                 debtId = debtId,
                 archived = archived,
                 currentRates = exchangeRateState.value,
             )
+            if (archived) {
+                val remainingOtherActive = uiState.value.activeDebts.count {
+                    it.debt.id != debtId && it.debt.category != DebtCategory.SUBSCRIPTION_BILL
+                }
+                _feedbackEvents.tryEmit(
+                    FinancialFeedbackEvent.DebtPaidOff(
+                        debtTitle = targetTitle.ifBlank { "Borç" },
+                        allDebtsCleared = remainingOtherActive == 0,
+                    )
+                )
+            }
             VadePlanWidgetProvider.requestUpdate(appContext)
             onComplete()
         }
@@ -1105,6 +1244,188 @@ class VadePlanViewModel(
             VadePlanWidgetProvider.requestUpdate(appContext)
             onComplete()
         }
+    }
+
+    fun snoozeInstallmentByDays(
+        installmentId: Long,
+        days: Int = 1,
+        onDone: (previousDueEpochDay: Long?) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            val prevDue = uiState.value.debts.asSequence()
+                .flatMap { it.installments.asSequence() }
+                .firstOrNull { it.id == installmentId }
+                ?.dueDateEpochDay
+            val ok = repository.snoozeInstallmentByDays(installmentId, days.toLong())
+            if (ok) {
+                VadePlanWidgetProvider.requestUpdate(appContext)
+                onDone(prevDue)
+            } else {
+                onDone(null)
+            }
+        }
+    }
+
+    fun restoreInstallmentDueDate(
+        installmentId: Long,
+        dueDateEpochDay: Long,
+        onComplete: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            if (repository.restoreInstallmentDueDate(installmentId, dueDateEpochDay)) {
+                VadePlanWidgetProvider.requestUpdate(appContext)
+            }
+            onComplete()
+        }
+    }
+
+    fun applySmartQuickAdd(
+        entry: SmartParsedEntry,
+        onComplete: (String) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            when (entry.kind) {
+                SmartEntryKind.DEBT -> {
+                    val amountMode = if (entry.planType == PlanType.INSTALLMENT && entry.monthlyInterestRate > 0.0) {
+                        AmountInputMode.PRINCIPAL_WITH_INTEREST
+                    } else {
+                        AmountInputMode.TOTAL_DEBT
+                    }
+                    repository.createDebtWithSchedule(
+                        title = entry.title.trim().ifBlank { "Yeni Borç" },
+                        institution = entry.institution.trim(),
+                        category = entry.debtCategory,
+                        planType = entry.planType,
+                        amountValue = entry.amount,
+                        amountInputMode = amountMode,
+                        installmentCount = entry.installmentCount.coerceAtLeast(1),
+                        firstDueDateEpochDay = entry.dueDateEpochDay,
+                        reminderDaysBefore = uiState.value.reminderSettings.defaultDaysBefore,
+                        isAutoPay = false,
+                        tags = emptyList(),
+                        notes = "Hızlı Yaz ile eklendi",
+                        principalAmount = if (entry.monthlyInterestRate > 0.0) entry.amount else 0.0,
+                        monthlyInterestRate = entry.monthlyInterestRate,
+                        includeKkdfBsmv = entry.includeKkdfBsmv,
+                        originalTermMonths = if (entry.planType == PlanType.INSTALLMENT) entry.installmentCount.coerceAtLeast(1) else 0,
+                        priorPaidInstallments = 0,
+                        creditCardStatementMode = CreditCardStatementMode.CURRENT_KNOWN,
+                    )
+                    _feedbackEvents.tryEmit(
+                        FinancialFeedbackEvent.DebtCreated(
+                            title = entry.title.trim().ifBlank { "Yeni Borç" },
+                            amountTry = entry.amount,
+                        )
+                    )
+                    val settings = repository.getReminderSettingsOnce()
+                    ReminderScheduler.scheduleDailyCheck(appContext, settings)
+                    VadePlanWidgetProvider.requestUpdate(appContext)
+                    onComplete("\"${entry.title}\" eklendi!")
+                }
+                SmartEntryKind.INCOME -> {
+                    repository.addIncome(
+                        title = entry.title.trim().ifBlank { "Gelir" },
+                        source = entry.institution.trim(),
+                        category = entry.incomeCategory,
+                        frequency = entry.incomeFrequency,
+                        amount = entry.amount,
+                        dateEpochDay = entry.dueDateEpochDay,
+                        notes = "Hızlı Yaz ile eklendi",
+                    )
+                    onComplete("\"${entry.title}\" geliri eklendi!")
+                }
+                SmartEntryKind.PERSONAL_LEDGER -> {
+                    val person = entry.personName.trim().ifBlank { entry.title.trim().ifBlank { "Kişi" } }
+                    repository.addPersonalLedger(
+                        personName = person,
+                        direction = entry.ledgerDirection,
+                        amount = entry.amount,
+                        currency = LedgerCurrency.TRY,
+                        dueDateEpochDay = entry.dueDateEpochDay,
+                        notes = "Hızlı Yaz ile eklendi",
+                    )
+                    onComplete("\"$person\" kaydı eklendi!")
+                }
+            }
+        }
+    }
+
+    fun completeOnboarding() {
+        viewModelScope.launch {
+            repository.setOnboardingCompleted(true)
+        }
+    }
+
+    fun replayOnboarding() {
+        viewModelScope.launch {
+            repository.setOnboardingCompleted(false)
+        }
+    }
+
+    fun loadDemoPortfolio(onComplete: () -> Unit = {}) {
+        viewModelScope.launch {
+            repository.seedDemoPortfolio()
+            repository.setOnboardingCompleted(true)
+            VadePlanWidgetProvider.requestUpdate(appContext)
+            onComplete()
+        }
+    }
+
+    fun clearDemoPortfolio(onComplete: () -> Unit = {}) {
+        viewModelScope.launch {
+            repository.clearDemoPortfolio()
+            VadePlanWidgetProvider.requestUpdate(appContext)
+            onComplete()
+        }
+    }
+
+    fun generateMonthlyPdfBytes(report: MonthlyReportData): ByteArray {
+        val state = uiState.value
+        val today = DateUtils.todayEpochDay()
+        val dtiPct = if (report.totalIncome > 0.0) {
+            ((report.totalPlanned / report.totalIncome) * 100.0).toInt().coerceIn(0, 999)
+        } else {
+            0
+        }
+        val categoryRows = report.categoryBreakdown.map { item ->
+            Triple(item.category.titleTr, item.totalAmount, item.shareFraction)
+        }
+        val activeDebtRows = state.activeDebts.take(25).map { dwi ->
+            Triple(
+                dwi.debt.title,
+                dwi.debt.institution.ifBlank { dwi.debt.category.titleTr },
+                dwi.remainingTotal,
+            )
+        }
+        val upcomingRows = (state.overdueItems + state.upcomingItems).take(20).map { item ->
+            Triple(
+                item.debt.title,
+                DateUtils.formatDateShort(item.installment.dueDateEpochDay),
+                item.installment.amount,
+            )
+        }
+        return MonthlyPdfReportGenerator.generatePdfBytes(
+            PdfReportInput(
+                monthTitleTr = DateUtils.formatMonthYear(report.yearMonth),
+                billingPeriodLabelTr = report.periodRange.labelTr,
+                generatedDateTr = DateUtils.formatDateShort(today),
+                netWorthTry = state.netWorthTry,
+                totalAssetsTry = state.totalCombinedNetAssetsTry,
+                totalActiveDebtTry = state.totalActiveRemainingBalance,
+                monthIncomeTry = report.totalIncome,
+                monthPlannedDebtTry = report.totalPlanned,
+                monthPaidTry = report.totalPaid,
+                monthRemainingTry = report.totalRemaining,
+                healthScore = state.financialHealth.score,
+                healthGradeTr = state.financialHealth.gradeLabelTr,
+                dtiPercent = dtiPct,
+                categoryRows = categoryRows,
+                activeDebtRows = activeDebtRows,
+                upcomingRows = upcomingRows,
+                privacyMode = state.securityPreferences.privacyModeEnabled,
+                appName = state.personalization.effectiveAppName,
+            )
+        )
     }
 
     fun deleteDebt(debtId: Long) {
@@ -1418,16 +1739,6 @@ class VadePlanViewModel(
         }
     }
 
-    fun setWeeklyDigestEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            repository.setWeeklyDigestEnabled(enabled)
-            val currentChannels = uiState.value.personalization.notificationChannels
-            repository.setNotificationChannels(currentChannels.copy(weeklyDigestEnabled = enabled))
-            val rem = repository.getReminderSettingsOnce()
-            ReminderScheduler.scheduleWeeklyDigest(appContext, enabled && rem.enabled)
-        }
-    }
-
     fun setCustomPaydayOfMonth(day: Int?) {
         viewModelScope.launch {
             repository.setCustomPaydayOfMonth(day)
@@ -1453,6 +1764,32 @@ class VadePlanViewModel(
 
     fun setShowDecimals(show: Boolean) {
         viewModelScope.launch { repository.setShowDecimals(show) }
+    }
+
+    fun setAnimationsEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.setAnimationsEnabled(enabled) }
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.setHapticsEnabled(enabled) }
+    }
+
+    fun setAppIconStyle(style: AppIconStyle) {
+        viewModelScope.launch {
+            repository.setAppIconStyle(style)
+            VadePlanWidgetProvider.requestUpdate(appContext)
+        }
+    }
+
+    fun setCustomAppName(name: String) {
+        viewModelScope.launch {
+            repository.setCustomAppName(name)
+            VadePlanWidgetProvider.requestUpdate(appContext)
+        }
+    }
+
+    fun setCustomAppIconPath(path: String) {
+        viewModelScope.launch { repository.setCustomAppIconPath(path) }
     }
 
     fun setSecondaryReferenceCurrency(currency: SecondaryReferenceCurrency) {
@@ -1824,13 +2161,6 @@ class VadePlanViewModel(
         }
     }
 
-    fun deleteStockPositionInPortfolio(portfolioId: Long, symbol: String, onComplete: () -> Unit = {}) {
-        viewModelScope.launch {
-            repository.deleteStockPositionInPortfolio(portfolioId, symbol)
-            onComplete()
-        }
-    }
-
     suspend fun searchStockSymbols(query: String): List<StockSearchResult> =
         repository.searchStockSymbols(query)
 
@@ -1859,6 +2189,7 @@ class VadePlanViewModel(
         overwriteManualOverride: Boolean = false,
         onComplete: (Boolean) -> Unit = {},
     ) {
+        if (isRefreshingStockQuotes.value) return
         viewModelScope.launch {
             isRefreshingStockQuotes.value = true
             val res = runCatching {
@@ -1896,6 +2227,7 @@ class VadePlanViewModel(
     }
 
     fun clearManualStockPriceOverride(symbol: String, onComplete: (Boolean) -> Unit = {}) {
+        if (isRefreshingStockQuotes.value) return
         viewModelScope.launch {
             isRefreshingStockQuotes.value = true
             val res = runCatching { repository.clearManualStockPriceOverride(symbol) }
@@ -1964,27 +2296,31 @@ class VadePlanViewModel(
         return result
     }
 
-    suspend fun restoreBackupJson(rawJson: String): Result<Int> {
-        val result = repository.importBackupJson(rawJson)
-        if (result.isSuccess) {
-            VadePlanWidgetProvider.requestUpdate(appContext)
-        }
-        return result
-    }
-
     fun panicWipeAllData(onComplete: () -> Unit) {
         viewModelScope.launch {
             ReminderScheduler.cancelAllWork(appContext)
             BiometricAuthHelper.resetBiometricKey()
             repository.panicWipeAllData(appContext)
+            aiReportParseCache.clear()
             aiAdvisorState.value = AiAdvisorUiState.Idle
             geminiKeyTestState.value = GeminiKeyTestState.Idle
+            selectedAiFocus.value = AiAdviceFocus.OVERALL
             searchQuery.value = ""
             selectedTag.value = null
             categoryFilter.value = null
             incomeCategoryFilter.value = null
             assetGroupFilter.value = null
+            ledgerFilter.value = LedgerFilter.ALL
+            scheduleMonth.value = DateUtils.currentYearMonth()
+            scheduleFilter.value = ScheduleStatusFilter.ALL
+            scheduleSelectedDayEpoch.value = null
+            reportMonth.value = DateUtils.currentYearMonth()
+            simExtraMonthly.value = 0.0
+            simStrategy.value = PayoffStrategy.AVALANCHE
+            exchangeRateState.value = ExchangeRateState(isLoading = false)
             selectedStockPortfolioId.value = null
+            lockController.recordAuthSuccess()
+            com.example.ui.AppIconManager.applyLauncherIconStyle(appContext, AppIconStyle.DEFAULT)
             VadePlanWidgetProvider.requestUpdate(appContext)
             onComplete()
         }
@@ -2421,6 +2757,21 @@ class VadePlanViewModel(
         }
         val lastStockQuotesUpdatedMillis = vaultAndStock.quotes.maxOfOrNull { it.lastUpdatedMillis } ?: 0L
         val totalCombinedNetAssetsTry = totalAssetsValueTry + allStocksSummary.totalMarketValueTry
+        val netWorthTry = totalCombinedNetAssetsTry + ledgerReceivableTry - ledgerPayableTry - totalActiveRemainingBalance
+        val lastBackupTs = personalization.lastBackupTimestampMillis
+        val hasRecentBackup = lastBackupTs > 0L && (System.currentTimeMillis() - lastBackupTs) <= 30L * 86_400_000L
+        val milestones = MilestoneEngine.evaluate(
+            debtsCount = debts.size,
+            archivedDebtsCount = archivedDebts.size,
+            activeNonSubRemainingTry = totalActiveRemainingBalance,
+            overdueCount = overdueItems.size,
+            onTimeStreak = financialHealth.onTimeStreak,
+            monthIncomeTry = currentMonthIncomeTotal,
+            monthPlannedDebtTry = currentMonthTotal,
+            totalAssetsAndStocksTry = totalCombinedNetAssetsTry,
+            biometricLockEnabled = bundle.security.biometricLockEnabled,
+            hasRecentBackup = hasRecentBackup,
+        )
 
         return VadePlanUiState(
             isLoading = false,
@@ -2506,6 +2857,8 @@ class VadePlanViewModel(
             allStocksSummary = allStocksSummary,
             activeStockPortfolioSummary = activeStockSummary,
             totalCombinedNetAssetsTry = totalCombinedNetAssetsTry,
+            netWorthTry = netWorthTry,
+            milestones = milestones,
             isRefreshingStockQuotes = vaultAndStock.isRefreshingQuotes,
             lastStockQuotesUpdatedMillis = lastStockQuotesUpdatedMillis,
         )

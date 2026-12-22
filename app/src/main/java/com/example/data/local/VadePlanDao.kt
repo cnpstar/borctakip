@@ -6,13 +6,16 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
+import com.example.data.DateUtils
 import com.example.data.model.AiAnalysisHistoryEntity
 import com.example.data.model.AnnualExpenseEntity
+import com.example.data.model.DebtCategory
 import com.example.data.model.DebtEntity
 import com.example.data.model.DebtWithInstallments
 import com.example.data.model.IncomeEntity
 import com.example.data.model.InstallmentEntity
 import com.example.data.model.PersonalLedgerEntity
+import com.example.data.model.PlanType
 import com.example.data.model.SavingsAssetEntity
 import com.example.data.model.SavingsGoalEntity
 import com.example.data.model.StockPortfolioEntity
@@ -20,6 +23,21 @@ import com.example.data.model.StockQuoteCacheEntity
 import com.example.data.model.StockTransactionEntity
 import com.example.data.model.VaultItemEntity
 import kotlinx.coroutines.flow.Flow
+import kotlin.math.abs
+import kotlin.math.roundToLong
+
+data class DaoArchiveTransition(
+    val transitionCode: Int = CODE_NONE,
+    val debtTitle: String = "",
+) {
+    companion object {
+        const val CODE_NONE = 0
+        const val CODE_AUTO_ARCHIVED = 1
+        const val CODE_AUTO_RESTORED = 2
+    }
+}
+
+private fun daoRoundTwoDecimals(value: Double): Double = (value * 100.0).roundToLong() / 100.0
 
 @Dao
 interface VadePlanDao {
@@ -185,6 +203,215 @@ interface VadePlanDao {
         }
     }
 
+    @Transaction
+    suspend fun addNextRecurringCycleTransaction(debtId: Long): Boolean {
+        val dwi = getDebtWithInstallmentsByIdOnce(debtId) ?: return false
+        val debt = dwi.debt
+        if (debt.planType != PlanType.MONTHLY_RECURRING) return false
+        val sorted = dwi.sortedInstallments
+        val latest = sorted.lastOrNull()
+        val anchorDay = DateUtils.toDateParts(debt.firstDueDateEpochDay).day
+        val nextDue = if (latest != null) {
+            DateUtils.addMonthsAnchored(anchorDay, latest.dueDateEpochDay, 1)
+        } else {
+            DateUtils.addMonthsAnchored(anchorDay, debt.firstDueDateEpochDay, 1)
+        }
+        val isCard = debt.category == DebtCategory.CREDIT_CARD
+        val nextAmount = when {
+            isCard -> 0.0
+            latest != null && latest.amount > 0.0 -> latest.amount
+            else -> debt.principalAmount.coerceAtLeast(0.0)
+        }
+        val nextNumber = (sorted.maxOfOrNull { it.installmentNumber } ?: 0) + 1
+        insertInstallments(
+            listOf(
+                InstallmentEntity(
+                    debtId = debt.id,
+                    installmentNumber = nextNumber,
+                    totalInstallments = nextNumber,
+                    amount = daoRoundTwoDecimals(nextAmount),
+                    dueDateEpochDay = nextDue,
+                    isPaid = false,
+                    paidAtMillis = null,
+                    isAmountPending = isCard,
+                )
+            )
+        )
+        val refreshed = getInstallmentsForDebtOnce(debt.id)
+        updateDebt(
+            debt.copy(
+                installmentCount = refreshed.size,
+                firstDueDateEpochDay = refreshed.minOfOrNull { it.dueDateEpochDay } ?: debt.firstDueDateEpochDay,
+                maturityDateEpochDay = refreshed.maxOfOrNull { it.dueDateEpochDay } ?: nextDue,
+                totalAmount = daoRoundTwoDecimals(refreshed.sumOf { it.amount }),
+            )
+        )
+        return true
+    }
+
+    @Transaction
+    suspend fun toggleInstallmentPaidTransaction(
+        installmentId: Long,
+        markPaid: Boolean,
+        paidAtMillis: Long?,
+        todayEpochDay: Long,
+        usdRate: Double?,
+        eurRate: Double?,
+        goldGramRate: Double?,
+        goldQuarterRate: Double?,
+    ): DaoArchiveTransition {
+        val existing = getInstallmentByIdOnce(installmentId)
+        setInstallmentPaid(
+            installmentId = installmentId,
+            isPaid = markPaid,
+            paidAtMillis = if (markPaid) paidAtMillis else null,
+        )
+        if (existing == null) return DaoArchiveTransition()
+
+        val dwiBefore = getDebtWithInstallmentsByIdOnce(existing.debtId) ?: return DaoArchiveTransition()
+        val debt = dwiBefore.debt
+        val isAutoRollType = debt.planType == PlanType.MONTHLY_RECURRING &&
+            (debt.category == DebtCategory.CREDIT_CARD || debt.category == DebtCategory.SUBSCRIPTION_BILL)
+
+        if (markPaid) {
+            if (isAutoRollType && dwiBefore.installments.none { !it.isPaid }) {
+                addNextRecurringCycleTransaction(existing.debtId)
+            }
+        } else if (isAutoRollType) {
+            val sorted = dwiBefore.sortedInstallments
+            val unpaidList = sorted.filter { !it.isPaid }
+            if (unpaidList.size >= 2) {
+                val latest = sorted.lastOrNull()
+                if (latest != null &&
+                    latest.id != existing.id &&
+                    !latest.isPaid &&
+                    latest.paidAtMillis == null &&
+                    latest.dueDateEpochDay > existing.dueDateEpochDay &&
+                    (latest.isAmountPending ||
+                        (debt.category == DebtCategory.SUBSCRIPTION_BILL &&
+                            abs(latest.amount - existing.amount) < 0.01))
+                ) {
+                    deleteInstallmentById(latest.id)
+                    val refreshed = getInstallmentsForDebtOnce(debt.id)
+                    if (refreshed.isNotEmpty()) {
+                        updateDebt(
+                            debt.copy(
+                                installmentCount = refreshed.size,
+                                firstDueDateEpochDay = refreshed.minOf { it.dueDateEpochDay },
+                                maturityDateEpochDay = refreshed.maxOf { it.dueDateEpochDay },
+                                totalAmount = daoRoundTwoDecimals(refreshed.sumOf { it.amount }),
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        val dwiAfter = getDebtWithInstallmentsByIdOnce(existing.debtId) ?: return DaoArchiveTransition()
+        val afterDebt = dwiAfter.debt
+        if (afterDebt.isOpenEndedRecurring) return DaoArchiveTransition()
+
+        val allPaid = dwiAfter.installments.isNotEmpty() && dwiAfter.installments.all { it.isPaid }
+        return if (markPaid && allPaid && !afterDebt.isArchived) {
+            updateDebtArchiveState(
+                debtId = afterDebt.id,
+                isArchived = true,
+                archivedAtEpochDay = todayEpochDay,
+                archivedUsdRate = usdRate ?: afterDebt.archivedUsdRate,
+                archivedEurRate = eurRate ?: afterDebt.archivedEurRate,
+                archivedGoldGramRate = goldGramRate ?: afterDebt.archivedGoldGramRate,
+                archivedGoldQuarterRate = goldQuarterRate ?: afterDebt.archivedGoldQuarterRate,
+            )
+            DaoArchiveTransition(DaoArchiveTransition.CODE_AUTO_ARCHIVED, afterDebt.title)
+        } else if (!markPaid && afterDebt.isArchived) {
+            updateDebtArchiveState(
+                debtId = afterDebt.id,
+                isArchived = false,
+                archivedAtEpochDay = afterDebt.archivedAtEpochDay,
+                archivedUsdRate = afterDebt.archivedUsdRate,
+                archivedEurRate = afterDebt.archivedEurRate,
+                archivedGoldGramRate = afterDebt.archivedGoldGramRate,
+                archivedGoldQuarterRate = afterDebt.archivedGoldQuarterRate,
+            )
+            DaoArchiveTransition(DaoArchiveTransition.CODE_AUTO_RESTORED, afterDebt.title)
+        } else {
+            DaoArchiveTransition()
+        }
+    }
+
+    @Transaction
+    suspend fun updateInstallmentTransaction(
+        installmentId: Long,
+        newAmount: Double,
+        newDueDateEpochDay: Long,
+        markPaid: Boolean,
+        paidAtMillis: Long?,
+        todayEpochDay: Long,
+        usdRate: Double?,
+        eurRate: Double?,
+        goldGramRate: Double?,
+        goldQuarterRate: Double?,
+    ): DaoArchiveTransition {
+        val existing = getInstallmentByIdOnce(installmentId)
+        updateInstallmentAmountAndDate(
+            installmentId = installmentId,
+            amount = daoRoundTwoDecimals(newAmount.coerceAtLeast(0.0)),
+            dueDateEpochDay = newDueDateEpochDay,
+            isAmountPending = false,
+        )
+        if (markPaid) {
+            setInstallmentPaid(
+                installmentId = installmentId,
+                isPaid = true,
+                paidAtMillis = paidAtMillis,
+            )
+        }
+        if (existing == null) return DaoArchiveTransition()
+
+        if (markPaid) {
+            val dwiBefore = getDebtWithInstallmentsByIdOnce(existing.debtId)
+            if (dwiBefore != null) {
+                val debt = dwiBefore.debt
+                val shouldAutoRoll = debt.planType == PlanType.MONTHLY_RECURRING &&
+                    (debt.category == DebtCategory.CREDIT_CARD || debt.category == DebtCategory.SUBSCRIPTION_BILL)
+                if (shouldAutoRoll && dwiBefore.installments.none { !it.isPaid }) {
+                    addNextRecurringCycleTransaction(existing.debtId)
+                }
+            }
+        }
+
+        val allForDebt = getInstallmentsForDebtOnce(existing.debtId)
+        if (allForDebt.isNotEmpty()) {
+            updateDebtSummaryDatesAndTotal(
+                debtId = existing.debtId,
+                totalAmount = daoRoundTwoDecimals(allForDebt.sumOf { it.amount }),
+                firstDueDateEpochDay = allForDebt.minOf { it.dueDateEpochDay },
+                maturityDateEpochDay = allForDebt.maxOf { it.dueDateEpochDay },
+            )
+        }
+
+        if (!markPaid) return DaoArchiveTransition()
+        val dwiAfter = getDebtWithInstallmentsByIdOnce(existing.debtId) ?: return DaoArchiveTransition()
+        val afterDebt = dwiAfter.debt
+        if (afterDebt.isOpenEndedRecurring) return DaoArchiveTransition()
+
+        val allPaid = dwiAfter.installments.isNotEmpty() && dwiAfter.installments.all { it.isPaid }
+        return if (allPaid && !afterDebt.isArchived) {
+            updateDebtArchiveState(
+                debtId = afterDebt.id,
+                isArchived = true,
+                archivedAtEpochDay = todayEpochDay,
+                archivedUsdRate = usdRate ?: afterDebt.archivedUsdRate,
+                archivedEurRate = eurRate ?: afterDebt.archivedEurRate,
+                archivedGoldGramRate = goldGramRate ?: afterDebt.archivedGoldGramRate,
+                archivedGoldQuarterRate = goldQuarterRate ?: afterDebt.archivedGoldQuarterRate,
+            )
+            DaoArchiveTransition(DaoArchiveTransition.CODE_AUTO_ARCHIVED, afterDebt.title)
+        } else {
+            DaoArchiveTransition()
+        }
+    }
+
     @Query("SELECT * FROM incomes ORDER BY isActive DESC, createdAtMillis DESC")
     fun observeAllIncomes(): Flow<List<IncomeEntity>>
 
@@ -220,6 +447,9 @@ interface VadePlanDao {
 
     @Query("UPDATE savings_goals SET currentAmount = :newAmount WHERE id = :goalId")
     suspend fun updateSavingsGoalAmount(goalId: Long, newAmount: Double)
+
+    @Query("UPDATE savings_goals SET currentAmount = MAX(0.0, currentAmount + :delta) WHERE id = :goalId")
+    suspend fun incrementGoalAmount(goalId: Long, delta: Double)
 
     @Query("DELETE FROM savings_goals WHERE id = :goalId")
     suspend fun deleteSavingsGoalById(goalId: Long)
@@ -424,12 +654,14 @@ interface VadePlanDao {
         }
         deleteAllStockTransactions()
         deleteAllStockPortfolios()
+        deleteAllStockQuotes()
         deleteAllDebts()
         deleteAllIncomes()
         deleteAllSavingsGoals()
         deleteAllPersonalLedger()
         deleteAllAnnualExpenses()
         deleteAllSavingsAssets()
+        deleteAllAiAnalysisHistory()
 
         val insertedDebtIds = ArrayList<Long>(debtsWithInstallments.size)
         debtsWithInstallments.forEach { (debt, installments) ->

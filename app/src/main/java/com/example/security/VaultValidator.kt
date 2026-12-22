@@ -162,8 +162,8 @@ object VaultValidator {
             normalized = clean,
             formatted = formatted,
             isTurkishIban = false,
-            isValid = true,
-            warningMessageTr = null,
+            isValid = false,
+            warningMessageTr = "Geçersiz IBAN biçimi. IBAN 2 harf ülke kodu ve 2 kontrol rakamı ile başlamalı, en az 15 karakter olmalıdır.",
         )
     }
 
@@ -172,6 +172,8 @@ object VaultValidator {
      */
     fun verifyIso7064Mod97(cleanUpperAlnum: String): Boolean {
         if (cleanUpperAlnum.length < 5) return false
+        val checkDigits = cleanUpperAlnum.substring(2, 4)
+        if (checkDigits == "00" || checkDigits == "01" || checkDigits == "99") return false
         val rearranged = cleanUpperAlnum.substring(4) + cleanUpperAlnum.substring(0, 4)
         val expanded = StringBuilder(rearranged.length * 2)
         for (ch in rearranged) {
@@ -204,6 +206,9 @@ object VaultValidator {
         }
         if (clean.length <= 4) {
             return "••••"
+        }
+        if (clean.length in 5..6) {
+            return "•••• ${clean.takeLast(2)}"
         }
         val tail = clean.takeLast(4)
         return "•••• •••• $tail"

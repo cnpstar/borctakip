@@ -1,10 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
@@ -87,19 +89,24 @@ import com.example.ui.MonthlyReportData
 import com.example.ui.MonthlyTrendPoint
 import com.example.ui.SavedAiAnalysisItem
 import com.example.ui.VadePlanUiState
+import com.example.ui.components.FinancialMilestonesCard
+import com.example.ui.components.LocalMotionPrefs
 import com.example.ui.components.LocalPrivacyMode
 import com.example.ui.components.MonthNavigatorBar
 import com.example.ui.components.StatusPill
 import com.example.ui.components.accentColor
 import com.example.ui.components.maskedCompactCurrency
 import com.example.ui.components.maskedCurrency
+import com.example.ui.components.vadeEntrance
+import com.example.ui.components.vadePressScale
+import com.example.ui.components.vadeTabTransition
+import com.example.ui.components.vadeTapScale
 import com.example.ui.theme.AmountBodyStyle
 import com.example.ui.theme.AmountTitleStyle
 import com.example.ui.theme.LocalVadeColors
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Person
 import com.example.data.local.GeminiRiskProfile
-import com.example.data.model.BillingCycleMode
 import com.example.data.model.ExchangeRateState
 import com.example.ui.components.GeminiPersonalProfileDialog
 import com.example.ui.components.LocalDisplayFormat
@@ -128,6 +135,7 @@ fun ReportsScreen(
     onDeleteAiAnalysis: (Long) -> Unit,
     onOpenAiSettings: () -> Unit,
     onOpenGeminiGuide: () -> Unit,
+    onExportPdfReport: (MonthlyReportData) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val report = uiState.monthlyReport
@@ -135,18 +143,16 @@ fun ReportsScreen(
     var activeSubTab by rememberSaveable { mutableStateOf(ReportsSubTab.OVERVIEW) }
     val effectiveSubTab = if (showAiAdvisor) activeSubTab else ReportsSubTab.OVERVIEW
     var expandedAnalysisId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var deletingAnalysis by remember { mutableStateOf<SavedAiAnalysisItem?>(null) }
-    var showPersonalProfileDialog by remember { mutableStateOf(false) }
+    var deletingAnalysisId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val deletingAnalysis = remember(deletingAnalysisId, uiState.aiAnalysisHistory) {
+        deletingAnalysisId?.let { id -> uiState.aiAnalysisHistory.firstOrNull { it.id == id } }
+    }
+    var showPersonalProfileDialog by rememberSaveable { mutableStateOf(false) }
+    val motionPrefs = LocalMotionPrefs.current
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("reports_screen_list"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
+    Column(modifier = modifier.fillMaxSize()) {
         if (showAiAdvisor) {
-            item(key = "reports_subtab_switcher") {
+            Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)) {
                 ReportsSubTabBar(
                     activeTab = effectiveSubTab,
                     historyCount = uiState.aiAnalysisHistory.size,
@@ -155,324 +161,368 @@ fun ReportsScreen(
             }
         }
 
-        if (effectiveSubTab == ReportsSubTab.ANALYSES) {
-            item(key = "analyses_info_banner") {
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(
-                                width = 1.dp,
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
-                                shape = MaterialTheme.shapes.large,
-                            )
-                            .padding(14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.History,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Analiz Geçmişi & AI Hafızası",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = "Oluşturduğunuz her rapor tarih ve saatiyle burada saklanır. Yeni analiz oluşturduğunuzda Gemini son 3 analizinizi kıyaslayarak gelişiminizi değerlendirir.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (uiState.aiAnalysisHistory.isEmpty()) {
-                item(key = "analyses_empty_state") {
-                    Surface(
-                        shape = MaterialTheme.shapes.extraLarge,
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("analyses_empty_card"),
-                    ) {
-                        Column(
+        AnimatedContent(
+            targetState = effectiveSubTab,
+            transitionSpec = {
+                vadeTabTransition(
+                    targetIndex = targetState.ordinal,
+                    initialIndex = initialState.ordinal,
+                    animationsEnabled = motionPrefs.animationsEnabled,
+                )
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            label = "reports_subtab_content",
+        ) { subTab ->
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("reports_screen_list"),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                if (subTab == ReportsSubTab.ANALYSES) {
+                    item(key = "analyses_info_banner") {
+                        Surface(
+                            shape = MaterialTheme.shapes.large,
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(
-                                    width = 1.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant,
-                                    shape = MaterialTheme.shapes.extraLarge,
-                                )
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                .vadeEntrance(0),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(28.dp),
-                                )
-                            }
-                            Text(
-                                text = "Henüz Kayıtlı Analiz Yok",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                text = "Rapor & Danışman sekmesinden ilk finansal analizinizi oluşturduğunuzda tüm geçmişiniz tarih ve saat sırasıyla burada listelenir.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Button(
-                                onClick = {
-                                    activeSubTab = ReportsSubTab.OVERVIEW
-                                    if (uiState.geminiPreferences.hasApiKey) {
-                                        onGenerateAiAnalysis()
-                                    } else {
-                                        onOpenAiSettings()
-                                    }
-                                },
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("analyses_empty_generate_btn"),
-                                shape = MaterialTheme.shapes.medium,
+                                    .border(
+                                        width = 1.dp,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+                                        shape = MaterialTheme.shapes.large,
+                                    )
+                                    .padding(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    if (uiState.geminiPreferences.hasApiKey) "İlk Analizi Oluştur"
-                                    else "Ayarlar'dan API Anahtarı Ekle"
+                                Icon(
+                                    imageVector = Icons.Filled.History,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp),
                                 )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Analiz Geçmişi & AI Hafızası",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = "Oluşturduğunuz her rapor tarih ve saatiyle burada saklanır. Yeni analiz oluşturduğunuzda Gemini son 3 analizinizi kıyaslayarak gelişiminizi değerlendirir.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                     }
-                }
-            } else {
-                val defaultExpandedId = expandedAnalysisId ?: uiState.aiAnalysisHistory.first().id
-                items(
-                    items = uiState.aiAnalysisHistory,
-                    key = { "ai_history_${it.id}" },
-                ) { savedItem ->
-                    val isExpanded = defaultExpandedId == savedItem.id
-                    SavedAiAnalysisHistoryCard(
-                        item = savedItem,
-                        isExpanded = isExpanded,
-                        onToggleExpand = {
-                            expandedAnalysisId = if (isExpanded) -1L else savedItem.id
-                        },
-                        onRequestDelete = { deletingAnalysis = savedItem },
-                    )
-                }
-            }
-        } else {
-        item(key = "report_month_nav") {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                MonthNavigatorBar(
-                    yearMonth = report.yearMonth,
-                    onPrevious = { onShiftReportMonth(-1) },
-                    onNext = { onShiftReportMonth(1) },
-                    onJumpToToday = {
-                        onSelectReportMonth(
-                            DateUtils.currentBillingYearMonth(
-                                mode = uiState.personalization.billingCycleMode,
-                                paydayOfMonth = uiState.paydayBuffer.paydayOfMonth,
+
+                    if (uiState.aiAnalysisHistory.isEmpty()) {
+                        item(key = "analyses_empty_state") {
+                            Surface(
+                                shape = MaterialTheme.shapes.extraLarge,
+                                color = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("analyses_empty_card"),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(
+                                            width = 1.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant,
+                                            shape = MaterialTheme.shapes.extraLarge,
+                                        )
+                                        .padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(MaterialTheme.colorScheme.primaryContainer),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(28.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = "Henüz Kayıtlı Analiz Yok",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = "Rapor & Danışman sekmesinden ilk finansal analizinizi oluşturduğunuzda tüm geçmişiniz tarih ve saat sırasıyla burada listelenir.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Button(
+                                        onClick = {
+                                            activeSubTab = ReportsSubTab.OVERVIEW
+                                            if (uiState.geminiPreferences.hasApiKey) {
+                                                onGenerateAiAnalysis()
+                                            } else {
+                                                onOpenAiSettings()
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("analyses_empty_generate_btn"),
+                                        shape = MaterialTheme.shapes.medium,
+                                    ) {
+                                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            if (uiState.geminiPreferences.hasApiKey) "İlk Analizi Oluştur"
+                                            else "Ayarlar'dan API Anahtarı Ekle"
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        val defaultExpandedId = expandedAnalysisId ?: uiState.aiAnalysisHistory.first().id
+                        items(
+                            items = uiState.aiAnalysisHistory,
+                            key = { "ai_history_${it.id}" },
+                        ) { savedItem ->
+                            val isExpanded = defaultExpandedId == savedItem.id
+                            SavedAiAnalysisHistoryCard(
+                                item = savedItem,
+                                isExpanded = isExpanded,
+                                onToggleExpand = {
+                                    expandedAnalysisId = if (isExpanded) -1L else savedItem.id
+                                },
+                                onRequestDelete = { deletingAnalysisId = savedItem.id },
                             )
-                        )
-                    },
-                )
-                if (report.periodRange.isPaydayCycle) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        StatusPill(
-                            text = "Maaş Dönemi: ${report.periodRange.labelTr}",
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        }
+                    }
+                } else {
+                    item(key = "report_month_nav") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            MonthNavigatorBar(
+                                yearMonth = report.yearMonth,
+                                onPrevious = { onShiftReportMonth(-1) },
+                                onNext = { onShiftReportMonth(1) },
+                                onJumpToToday = {
+                                    onSelectReportMonth(
+                                        DateUtils.currentBillingYearMonth(
+                                            mode = uiState.personalization.billingCycleMode,
+                                            paydayOfMonth = uiState.paydayBuffer.paydayOfMonth,
+                                        )
+                                    )
+                                },
+                            )
+                            if (report.periodRange.isPaydayCycle) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    StatusPill(
+                                        text = "Maaş Dönemi: ${report.periodRange.labelTr}",
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (showAiAdvisor) {
+                        item(key = "report_ai_advisor_card") {
+                            GeminiFinancialAdvisorCard(
+                                uiState = uiState,
+                                onSelectFocus = onSelectAiFocus,
+                                onSelectModel = onSelectGeminiModel,
+                                onGenerate = onGenerateAiAnalysis,
+                                onOpenHistory = { activeSubTab = ReportsSubTab.ANALYSES },
+                                onOpenPersonalProfile = { showPersonalProfileDialog = true },
+                                onOpenSettings = onOpenAiSettings,
+                                onOpenGuide = onOpenGeminiGuide,
+                            )
+                        }
+                    }
+
+                    item(key = "report_health_score_card") {
+                        FinancialHealthScoreCard(
+                            health = uiState.financialHealth,
                         )
                     }
-                }
-            }
-        }
 
-        if (showAiAdvisor) {
-            item(key = "report_ai_advisor_card") {
-                GeminiFinancialAdvisorCard(
-                    uiState = uiState,
-                    onSelectFocus = onSelectAiFocus,
-                    onSelectModel = onSelectGeminiModel,
-                    onGenerate = onGenerateAiAnalysis,
-                    onOpenHistory = { activeSubTab = ReportsSubTab.ANALYSES },
-                    onOpenPersonalProfile = { showPersonalProfileDialog = true },
-                    onOpenSettings = onOpenAiSettings,
-                    onOpenGuide = onOpenGeminiGuide,
-                )
-            }
-        }
+                    item(key = "report_milestones_card") {
+                        FinancialMilestonesCard(summary = uiState.milestones)
+                    }
 
-        item(key = "report_health_score_card") {
-            FinancialHealthScoreCard(
-                health = uiState.financialHealth,
-            )
-        }
+                    item(key = "report_cashflow_card") {
+                        MonthlyCashFlowCard(
+                            report = report,
+                            dtiWarningPercent = uiState.personalization.dtiWarningPercent,
+                            dtiCriticalPercent = uiState.personalization.dtiCriticalPercent,
+                            onOpenIncomes = onOpenIncomes,
+                        )
+                    }
 
-        item(key = "report_cashflow_card") {
-            MonthlyCashFlowCard(
-                report = report,
-                dtiWarningPercent = uiState.personalization.dtiWarningPercent,
-                dtiCriticalPercent = uiState.personalization.dtiCriticalPercent,
-                onOpenIncomes = onOpenIncomes,
-            )
-        }
+                    item(key = "report_summary_card") {
+                        MonthlySummaryHeroCard(
+                            report = report,
+                            exchangeRateState = uiState.exchangeRateState,
+                            onShare = { onShareReport(report) },
+                            onExportPdf = { onExportPdfReport(report) },
+                        )
+                    }
 
-        item(key = "report_summary_card") {
-            MonthlySummaryHeroCard(
-                report = report,
-                exchangeRateState = uiState.exchangeRateState,
-                onShare = { onShareReport(report) },
-            )
-        }
+                    item(key = "six_month_trend") {
+                        SixMonthProjectionCard(
+                            trend = report.sixMonthTrend,
+                            selectedMonth = report.yearMonth,
+                            onSelectMonth = onSelectReportMonth,
+                        )
+                    }
 
-        item(key = "six_month_trend") {
-            SixMonthProjectionCard(
-                trend = report.sixMonthTrend,
-                selectedMonth = report.yearMonth,
-                onSelectMonth = onSelectReportMonth,
-            )
-        }
+                    item(key = "category_breakdown") {
+                        CategoryBreakdownCard(
+                            breakdown = report.categoryBreakdown,
+                            totalPlanned = report.totalPlanned,
+                        )
+                    }
 
-        item(key = "category_breakdown") {
-            CategoryBreakdownCard(
-                breakdown = report.categoryBreakdown,
-                totalPlanned = report.totalPlanned,
-            )
-        }
+                    if (uiState.debts.isNotEmpty()) {
+                        item(key = "debt_progress_title") {
+                            Text(
+                                text = stringResource(R.string.reports_debts_progress_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onBackground,
+                            )
+                        }
 
-        if (uiState.debts.isNotEmpty()) {
-            item(key = "debt_progress_title") {
-                Text(
-                    text = stringResource(R.string.reports_debts_progress_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-            }
-
-            items(
-                items = uiState.debts,
-                key = { "report_debt_${it.debt.id}" },
-            ) { dwi ->
-                val catColor = dwi.debt.category.accentColor()
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(MaterialTheme.shapes.large)
-                        .clickable { onOpenDebtDetail(dwi.debt.id) }
-                        .testTag("report_debt_card_${dwi.debt.id}"),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(
-                                width = 1.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant,
+                        items(
+                            items = uiState.debts,
+                            key = { "report_debt_${it.debt.id}" },
+                        ) { dwi ->
+                            val catColor = dwi.debt.category.accentColor()
+                            val vade = LocalVadeColors.current
+                            Surface(
                                 shape = MaterialTheme.shapes.large,
-                            )
-                            .padding(14.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = dwi.debt.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = when {
-                                        dwi.debt.isOpenEndedRecurring ->
-                                            "${dwi.debt.category.titleTr} • Aylık Döngü"
-                                        dwi.totalInstallmentCount > 1 ->
-                                            "${dwi.debt.category.titleTr} • ${dwi.paidCount}/${dwi.totalInstallmentCount} taksit • Vade sonu: ${DateUtils.formatDateShort(dwi.debt.maturityDateEpochDay)}"
-                                        else ->
-                                            "${dwi.debt.category.titleTr} • Vade sonu: ${DateUtils.formatDateShort(dwi.debt.maturityDateEpochDay)}"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                color = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MaterialTheme.shapes.large)
+                                    .vadePressScale { onOpenDebtDetail(dwi.debt.id) }
+                                    .testTag("report_debt_card_${dwi.debt.id}"),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(
+                                            width = 1.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant,
+                                            shape = MaterialTheme.shapes.large,
+                                        )
+                                        .padding(14.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = dwi.debt.title,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                if (dwi.isArchived) {
+                                                    StatusPill(
+                                                        text = "Arşiv",
+                                                        containerColor = vade.paidContainer,
+                                                        contentColor = vade.paid,
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = when {
+                                                    dwi.debt.isOpenEndedRecurring ->
+                                                        "${dwi.debt.category.titleTr} • Aylık Döngü"
+                                                    dwi.totalInstallmentCount > 1 ->
+                                                        "${dwi.debt.category.titleTr} • ${dwi.paidCount}/${dwi.totalInstallmentCount} taksit • Vade sonu: ${DateUtils.formatDateShort(dwi.debt.maturityDateEpochDay)}"
+                                                    else ->
+                                                        "${dwi.debt.category.titleTr} • Vade sonu: ${DateUtils.formatDateShort(dwi.debt.maturityDateEpochDay)}"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "%${(dwi.progressFraction * 100).toInt()}",
+                                            style = AmountBodyStyle,
+                                            fontWeight = FontWeight.Bold,
+                                            color = catColor,
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.height(8.dp))
+
+                                    LinearProgressIndicator(
+                                        progress = { dwi.progressFraction },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(CircleShape),
+                                        color = catColor,
+                                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        strokeCap = StrokeCap.Round,
+                                    )
+
+                                    Spacer(modifier = Modifier.height(6.dp))
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "Ödenen: ${maskedCurrency(dwi.paidTotal, false)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            text = "Kalan: ${maskedCurrency(dwi.remainingTotal, false)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                }
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "%${(dwi.progressFraction * 100).toInt()}",
-                                style = AmountBodyStyle,
-                                fontWeight = FontWeight.Bold,
-                                color = catColor,
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        LinearProgressIndicator(
-                            progress = { dwi.progressFraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(CircleShape),
-                            color = catColor,
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                            strokeCap = StrokeCap.Round,
-                        )
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = "Ödenen: ${maskedCurrency(dwi.paidTotal, false)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = "Kalan: ${maskedCurrency(dwi.remainingTotal, false)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
                         }
                     }
                 }
             }
-        }
         }
     }
 
@@ -482,7 +532,7 @@ fun ReportsScreen(
                 .format(Date(target.report.generatedAtMillis))
         }
         AlertDialog(
-            onDismissRequest = { deletingAnalysis = null },
+            onDismissRequest = { deletingAnalysisId = null },
             title = { Text("Analiz Silinsin mi?") },
             text = {
                 Text("\"${target.report.headline}\" ($dateText) kaydı analiz geçmişinizden kalıcı olarak kaldırılacak.")
@@ -491,7 +541,7 @@ fun ReportsScreen(
                 Button(
                     onClick = {
                         onDeleteAiAnalysis(target.id)
-                        deletingAnalysis = null
+                        deletingAnalysisId = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.testTag("confirm_delete_ai_analysis_btn"),
@@ -500,7 +550,7 @@ fun ReportsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deletingAnalysis = null }) {
+                TextButton(onClick = { deletingAnalysisId = null }) {
                     Text("Vazgeç")
                 }
             },
@@ -548,7 +598,7 @@ private fun ReportsSubTabBar(
                     .weight(1f)
                     .height(48.dp)
                     .clip(MaterialTheme.shapes.medium)
-                    .clickable { onSelectTab(ReportsSubTab.OVERVIEW) }
+                    .vadePressScale { onSelectTab(ReportsSubTab.OVERVIEW) }
                     .testTag("reports_tab_overview"),
             ) {
                 Row(
@@ -583,7 +633,7 @@ private fun ReportsSubTabBar(
                     .weight(1f)
                     .height(48.dp)
                     .clip(MaterialTheme.shapes.medium)
-                    .clickable { onSelectTab(ReportsSubTab.ANALYSES) }
+                    .vadePressScale { onSelectTab(ReportsSubTab.ANALYSES) }
                     .testTag("reports_tab_analyses"),
             ) {
                 Row(
@@ -617,6 +667,7 @@ private fun MonthlySummaryHeroCard(
     report: MonthlyReportData,
     exchangeRateState: ExchangeRateState,
     onShare: () -> Unit,
+    onExportPdf: () -> Unit,
 ) {
     val vade = LocalVadeColors.current
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
@@ -638,12 +689,11 @@ private fun MonthlySummaryHeroCard(
                 )
                 .padding(18.dp),
         ) {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
                         text = stringResource(R.string.reports_title),
                         style = MaterialTheme.typography.titleMedium,
@@ -655,17 +705,51 @@ private fun MonthlySummaryHeroCard(
                     )
                 }
 
-                OutlinedButton(
-                    onClick = onShare,
-                    modifier = Modifier.testTag("share_monthly_report_btn"),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Share,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Paylaş", style = MaterialTheme.typography.labelMedium)
+                    OutlinedButton(
+                        onClick = onExportPdf,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("export_pdf_report_btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PictureAsPdf,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "PDF Karne",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onShare,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("share_monthly_report_btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Share,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Paylaş",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
@@ -901,7 +985,7 @@ private fun SixMonthProjectionCard(
                                 if (isSelected) MaterialTheme.colorScheme.primaryContainer
                                 else Color.Transparent,
                             )
-                            .clickable { onSelectMonth(point.yearMonth) }
+                            .vadePressScale { onSelectMonth(point.yearMonth) }
                             .padding(vertical = 8.dp)
                             .testTag("trend_month_${point.yearMonth.year}_${point.yearMonth.month}"),
                     ) {
@@ -990,13 +1074,17 @@ private fun CategoryBreakdownCard(
                         val strokePx = 16.dp.toPx()
                         val inset = strokePx / 2f
                         val arcSize = Size(size.width - strokePx, size.height - strokePx)
+                        val rawSweeps = breakdown.map { (360f * it.shareFraction).coerceAtLeast(3f) }
+                        val totalRawSweep = rawSweeps.sum().coerceAtLeast(1f)
+                        val scaleFactor = if (totalRawSweep > 360f) 360f / totalRawSweep else 1f
                         var startAngle = -90f
-                        breakdown.forEachIndexed { idx, item ->
-                            val sweep = (360f * item.shareFraction).coerceAtLeast(3f)
+                        breakdown.forEachIndexed { idx, _ ->
+                            val sweep = rawSweeps[idx] * scaleFactor
+                            val gap = if (breakdown.size > 1) 2f.coerceAtMost(sweep * 0.35f) else 0f
                             drawArc(
                                 color = sliceColors[idx],
                                 startAngle = startAngle,
-                                sweepAngle = (sweep - 2f).coerceAtLeast(1f),
+                                sweepAngle = (sweep - gap).coerceAtLeast(0.5f),
                                 useCenter = false,
                                 topLeft = Offset(inset, inset),
                                 size = arcSize,
@@ -1030,6 +1118,7 @@ private fun CategoryBreakdownCard(
                                         text = item.category.shortTitleTr,
                                         style = MaterialTheme.typography.labelLarge,
                                         maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         text = "${item.count} ödeme · %$pct",
@@ -1627,7 +1716,7 @@ private fun GeminiFinancialAdvisorCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(MaterialTheme.shapes.medium)
-                        .clickable(onClick = onOpenPersonalProfile)
+                        .vadePressScale(onClick = onOpenPersonalProfile)
                         .testTag("reports_ai_personal_profile_btn"),
                 ) {
                     Row(
@@ -1681,11 +1770,15 @@ private fun GeminiFinancialAdvisorCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     AiAdviceFocus.entries.forEach { focus ->
+                        val chipInteraction = remember { MutableInteractionSource() }
                         FilterChip(
                             selected = uiState.selectedAiFocus == focus,
                             onClick = { onSelectFocus(focus) },
                             label = { Text(focus.titleTr) },
-                            modifier = Modifier.testTag("ai_focus_${focus.key.lowercase()}"),
+                            interactionSource = chipInteraction,
+                            modifier = Modifier
+                                .vadeTapScale(chipInteraction)
+                                .testTag("ai_focus_${focus.key.lowercase(Locale.US)}"),
                         )
                     }
                 }
@@ -2197,7 +2290,7 @@ private fun SavedAiAnalysisHistoryCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onToggleExpand)
+                    .vadePressScale(onClick = onToggleExpand)
                     .padding(start = 16.dp, end = 6.dp, top = 14.dp, bottom = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

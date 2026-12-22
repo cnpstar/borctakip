@@ -14,6 +14,7 @@ import com.example.VadePlanApplication
 import com.example.data.DateUtils
 import com.example.data.DebtPayoffSimulator
 import com.example.data.model.InstallmentWithDebt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -30,6 +31,10 @@ class VadePlanWidgetProvider : AppWidgetProvider() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 updateAllWidgets(context, appWidgetManager, appWidgetIds)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Avoid crashing launcher process on transient DB/widget failures
             } finally {
                 pendingResult.finish()
             }
@@ -71,7 +76,9 @@ class VadePlanWidgetProvider : AppWidgetProvider() {
             val container = VadePlanApplication.container(context)
             val dao = container.database.vadePlanDao()
             val prefs = container.reminderPreferences
-            val privacyEnabled = prefs.securityPrefsFlow.first().privacyModeEnabled
+            val securityPrefs = prefs.securityPrefsFlow.first()
+            val personalization = prefs.personalizationFlow.first()
+            val hideSensitive = securityPrefs.privacyModeEnabled || securityPrefs.biometricLockEnabled
             val debts = dao.getAllDebtsWithInstallmentsOnce()
 
             val today = DateUtils.todayEpochDay()
@@ -82,25 +89,31 @@ class VadePlanWidgetProvider : AppWidgetProvider() {
             }.sortedBy { it.installment.dueDateEpochDay }
 
             val monthRemaining = unpaidAll
-                .filter { DateUtils.yearMonthOf(it.installment.dueDateEpochDay) == currentYm }
+                .filter {
+                    DateUtils.yearMonthOf(it.installment.dueDateEpochDay) == currentYm &&
+                        !it.installment.isAmountPending
+                }
                 .sumOf { it.installment.amount }
 
             val overdueCount = unpaidAll.count { it.installment.dueDateEpochDay < today }
             val debtFreeEpochDay = DebtPayoffSimulator.computeDebtFreeDate(debts)
-            val debtFreeBadge = if (debtFreeEpochDay != null) {
+            val debtFreeBadge = if (hideSensitive) {
+                "Korumalı"
+            } else if (debtFreeEpochDay != null) {
                 val ym = DateUtils.yearMonthOf(debtFreeEpochDay)
                 "Borçsuz: ${DateUtils.formatMonthShort(ym)} ${ym.year}"
             } else {
                 "Borçsuz"
             }
 
-            val monthRemainingText = if (privacyEnabled) {
+            val monthRemainingText = if (hideSensitive) {
                 "•••• ₺"
             } else {
                 DateUtils.formatCurrency(monthRemaining, showDecimals = false)
             }
 
             val statusSummary = when {
+                hideSensitive -> if (securityPrefs.biometricLockEnabled) "Kilitli" else "Gizli mod"
                 overdueCount > 0 -> "$overdueCount geciken!"
                 unpaidAll.isNotEmpty() -> "${unpaidAll.size} bekleyen"
                 else -> "Hepsi tamam"
@@ -135,6 +148,7 @@ class VadePlanWidgetProvider : AppWidgetProvider() {
 
             appWidgetIds.forEach { widgetId ->
                 val views = RemoteViews(context.packageName, R.layout.widget_vadeplan)
+                views.setTextViewText(R.id.widget_app_title, personalization.effectiveAppName)
                 views.setOnClickPendingIntent(R.id.widget_root, launchPending)
                 views.setOnClickPendingIntent(R.id.widget_refresh_btn, refreshPending)
                 views.setTextViewText(R.id.widget_month_remaining, monthRemainingText)
@@ -154,15 +168,20 @@ class VadePlanWidgetProvider : AppWidgetProvider() {
                             views.setViewVisibility(containerId, View.GONE)
                         } else {
                             views.setViewVisibility(containerId, View.VISIBLE)
-                            val prefix = if (item.debt.isAutoPay) "↻ " else ""
-                            views.setTextViewText(titleId, "$prefix${item.debt.title}")
-                            val amtText = if (privacyEnabled) {
-                                "•••• ₺"
+                            if (hideSensitive) {
+                                views.setTextViewText(titleId, "Korumalı ödeme ${idx + 1}")
+                                views.setTextViewText(metaId, "•••• ₺ · Detay için açın")
                             } else {
-                                DateUtils.formatCurrency(item.installment.amount, showDecimals = false)
+                                val prefix = if (item.debt.isAutoPay) "↻ " else ""
+                                views.setTextViewText(titleId, "$prefix${item.debt.title}")
+                                val amtText = if (item.installment.isAmountPending) {
+                                    "Ekstre bekleniyor"
+                                } else {
+                                    DateUtils.formatCurrency(item.installment.amount, showDecimals = false)
+                                }
+                                val rel = DateUtils.formatRelativeDue(item.installment.dueDateEpochDay, false, today)
+                                views.setTextViewText(metaId, "$amtText · $rel")
                             }
-                            val rel = DateUtils.formatRelativeDue(item.installment.dueDateEpochDay, false, today)
-                            views.setTextViewText(metaId, "$amtText · $rel")
                         }
                     }
                 }

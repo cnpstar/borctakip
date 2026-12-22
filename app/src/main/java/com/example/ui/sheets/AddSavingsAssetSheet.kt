@@ -1,5 +1,6 @@
 package com.example.ui.sheets
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -43,11 +44,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.DateUtils
 import com.example.data.model.ExchangeRateState
 import com.example.data.model.SavingsAssetEntity
 import com.example.data.model.SavingsAssetGroup
 import com.example.data.model.SavingsAssetType
 import com.example.data.model.SavingsAssetValuation
+import com.example.ui.components.DisplayFormatters
+import com.example.ui.components.LocalDisplayFormat
+import com.example.ui.components.LocalPrivacyMode
 import com.example.ui.components.maskedCurrency
 import com.example.ui.screens.icon
 import com.example.ui.theme.LocalVadeColors
@@ -68,35 +73,37 @@ fun AddSavingsAssetSheet(
     val isEditing = editingAsset != null
     val vade = LocalVadeColors.current
     val initialType = editingAsset?.assetType ?: initialAssetType
+    val fmt = LocalDisplayFormat.current
+    val privacy = fmt.privacyMode || LocalPrivacyMode.current
 
-    var selectedGroup by remember { mutableStateOf(initialType.group) }
-    var selectedType by remember { mutableStateOf(initialType) }
-    var title by remember { mutableStateOf(editingAsset?.title ?: initialType.titleTr) }
-    var titleWasManuallyEdited by remember { mutableStateOf(isEditing) }
-    var quantityText by remember {
+    var selectedGroup by remember(editingAsset?.id, initialAssetType) { mutableStateOf(initialType.group) }
+    var selectedType by remember(editingAsset?.id, initialAssetType) { mutableStateOf(initialType) }
+    var title by remember(editingAsset?.id, initialAssetType) { mutableStateOf(editingAsset?.title ?: initialType.titleTr) }
+    var titleWasManuallyEdited by remember(editingAsset?.id, initialAssetType) { mutableStateOf(isEditing) }
+    var quantityText by remember(editingAsset?.id) {
         mutableStateOf(
             editingAsset?.quantity?.let { formatEditableNumber(it) } ?: ""
         )
     }
-    var purchaseUnitPriceText by remember {
+    var purchaseUnitPriceText by remember(editingAsset?.id) {
         mutableStateOf(
             editingAsset?.purchaseUnitPriceTry?.let { formatEditableNumber(it) } ?: ""
         )
     }
-    var customUnitPriceText by remember {
+    var customUnitPriceText by remember(editingAsset?.id) {
         mutableStateOf(
             editingAsset?.customUnitPriceTry?.let { formatEditableNumber(it) } ?: ""
         )
     }
-    var custody by remember { mutableStateOf(editingAsset?.locationOrCustody ?: "") }
-    var notes by remember { mutableStateOf(editingAsset?.notes ?: "") }
+    var custody by remember(editingAsset?.id) { mutableStateOf(editingAsset?.locationOrCustody ?: "") }
+    var notes by remember(editingAsset?.id) { mutableStateOf(editingAsset?.notes ?: "") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var showDiscardDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
 
-    val parsedQuantity = parseDecimalInput(quantityText)
-    val parsedPurchaseUnit = parseDecimalInput(purchaseUnitPriceText)?.takeIf { it > 0.0 }
-    val parsedCustomUnit = parseDecimalInput(customUnitPriceText)?.takeIf { it > 0.0 }
+    val parsedQuantity = DateUtils.parseTurkishDecimal(quantityText)
+    val parsedPurchaseUnit = DateUtils.parseTurkishDouble(purchaseUnitPriceText)?.takeIf { it > 0.0 }
+    val parsedCustomUnit = DateUtils.parseTurkishDouble(customUnitPriceText)?.takeIf { it > 0.0 }
     val marketUnit = SavingsAssetValuation.marketUnitPriceTry(selectedType, fx)
     val effectiveUnit = parsedCustomUnit ?: marketUnit
     val liveValueTry = if (parsedQuantity != null && parsedQuantity > 0.0 && effectiveUnit != null) {
@@ -145,6 +152,9 @@ fun AddSavingsAssetSheet(
         sheetState = sheetState,
         dragHandle = null,
     ) {
+        BackHandler(enabled = hasUnsavedChanges) {
+            showDiscardDialog = true
+        }
         Column(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
@@ -165,8 +175,12 @@ fun AddSavingsAssetSheet(
                     },
                     liveMetricValue = liveValueTry?.let { maskedCurrency(it) } ?: "—",
                     liveSecondaryTag = liveProfitLossTry?.let { pl ->
-                        val sign = if (pl >= 0.0) "+" else ""
-                        "K/Z: $sign${maskedCurrency(pl, showDecimals = false)}"
+                        if (privacy) {
+                            "K/Z: ${DisplayFormatters.formatMaskedValue(fmt.privacyMaskStyle, "₺")}"
+                        } else {
+                            val sign = if (pl >= 0.0) "+" else ""
+                            "K/Z: $sign${DateUtils.formatCurrency(pl, showDecimals = false)}"
+                        }
                     } ?: effectiveUnit?.let { unit ->
                         "1 ${selectedType.unitLabelTr} ≈ ${maskedCurrency(unit, showDecimals = unit < 200.0)}"
                     },
@@ -207,7 +221,7 @@ fun AddSavingsAssetSheet(
                                         modifier = Modifier.size(16.dp),
                                     )
                                 },
-                                modifier = Modifier.testTag("asset_group_chip_${group.name.lowercase()}"),
+                                modifier = Modifier.testTag("asset_group_chip_${group.name.lowercase(Locale.US)}"),
                             )
                         }
                     }
@@ -232,7 +246,7 @@ fun AddSavingsAssetSheet(
                                     errorMessage = null
                                 },
                                 label = { Text(type.shortTitleTr) },
-                                modifier = Modifier.testTag("asset_type_chip_${type.name.lowercase()}"),
+                                modifier = Modifier.testTag("asset_type_chip_${type.name.lowercase(Locale.US)}"),
                             )
                         }
                     }
@@ -436,7 +450,7 @@ fun AddSavingsAssetSheet(
                 deleteTestTag = "delete_asset_button",
                 onPrimaryClick = {
                     val cleanTitle = title.trim().ifBlank { selectedType.titleTr }
-                    val qty = parseDecimalInput(quantityText)
+                    val qty = DateUtils.parseTurkishDecimal(quantityText)
                     if (qty == null || qty <= 0.0) {
                         errorMessage = "Lütfen geçerli bir miktar girin (örn: 50)."
                         return@SheetBottomSaveBar
@@ -502,21 +516,10 @@ fun AddSavingsAssetSheet(
     }
 }
 
-private fun parseDecimalInput(raw: String): Double? {
-    val trimmed = raw.trim().replace(" ", "")
-    if (trimmed.isEmpty()) return null
-    val normalized = if (trimmed.contains(',') && trimmed.contains('.')) {
-        trimmed.replace(".", "").replace(',', '.')
-    } else {
-        trimmed.replace(',', '.')
-    }
-    return normalized.toDoubleOrNull()
-}
-
 private fun formatEditableNumber(value: Double): String {
     return if (kotlin.math.abs(value - value.toLong().toDouble()) < 0.0001) {
         value.toLong().toString()
     } else {
-        String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
+        String.format(Locale.US, "%.4f", value).trimEnd('0').trimEnd('.')
     }
 }

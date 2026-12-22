@@ -1,13 +1,16 @@
 package com.example.ui.sheets
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,7 +37,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,6 +45,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -52,8 +56,11 @@ import com.example.data.model.DecryptedVaultItem
 import com.example.data.model.VaultCategory
 import com.example.data.model.VaultItemEntity
 import com.example.security.VaultValidator
+import com.example.ui.components.LocalMotionPrefs
+import com.example.ui.components.vadeTapScale
 import com.example.ui.screens.icon
 import com.example.ui.theme.LocalVadeColors
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,8 +87,9 @@ fun AddEditVaultItemSheet(
     ) -> Unit,
     onDelete: ((Long) -> Unit)? = null,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val vade = LocalVadeColors.current
+    val motionPrefs = LocalMotionPrefs.current
+    val haptic = LocalHapticFeedback.current
     val isEditing = existingEntity != null
 
     var title by remember(existingEntity?.id) { mutableStateOf(existingEntity?.title ?: "") }
@@ -94,6 +102,9 @@ fun AddEditVaultItemSheet(
     var primaryValue by remember(existingEntity?.id) { mutableStateOf("") }
     var secondaryValue by remember(existingEntity?.id) { mutableStateOf("") }
     var notes by remember(existingEntity?.id) { mutableStateOf("") }
+    var initialPrimaryValue by remember(existingEntity?.id) { mutableStateOf("") }
+    var initialSecondaryValue by remember(existingEntity?.id) { mutableStateOf("") }
+    var initialNotes by remember(existingEntity?.id) { mutableStateOf("") }
     var linkedDebtId by remember(existingEntity?.id) {
         mutableStateOf(existingEntity?.linkedDebtId ?: initialLinkedDebtId)
     }
@@ -106,6 +117,7 @@ fun AddEditVaultItemSheet(
     var decryptedLoaded by remember(existingEntity?.id) { mutableStateOf(existingEntity == null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(existingEntity?.id) {
         if (existingEntity != null) {
@@ -113,9 +125,40 @@ fun AddEditVaultItemSheet(
             primaryValue = dec.primaryValue
             secondaryValue = dec.secondaryValue
             notes = dec.notes
+            initialPrimaryValue = dec.primaryValue
+            initialSecondaryValue = dec.secondaryValue
+            initialNotes = dec.notes
             decryptedLoaded = true
         }
     }
+
+    val hasUnsavedChanges = if (existingEntity == null) {
+        title.isNotBlank() ||
+            institution.isNotBlank() ||
+            primaryValue.isNotBlank() ||
+            secondaryValue.isNotBlank() ||
+            notes.isNotBlank() ||
+            linkedDebtId != initialLinkedDebtId ||
+            linkedAnnualExpenseId != initialLinkedAnnualExpenseId ||
+            isFavorite
+    } else {
+        title != existingEntity.title ||
+            category != existingEntity.category ||
+            institution != existingEntity.institution ||
+            (decryptedLoaded && (primaryValue != initialPrimaryValue || secondaryValue != initialSecondaryValue || notes != initialNotes)) ||
+            linkedDebtId != existingEntity.linkedDebtId ||
+            linkedAnnualExpenseId != existingEntity.linkedAnnualExpenseId ||
+            isFavorite != existingEntity.isFavorite
+    }
+
+    val requestClose: () -> Unit = {
+        if (hasUnsavedChanges) showDiscardDialog = true else onDismiss()
+    }
+
+    val sheetState = rememberGuardedModalSheetState(
+        hasUnsavedChanges = hasUnsavedChanges,
+        onRequestConfirmDiscard = { showDiscardDialog = true },
+    )
 
     val secretKeywordWarning = remember(title, institution, primaryValue, secondaryValue, notes) {
         VaultValidator.detectForbiddenSecretKeywords(title, institution, primaryValue, secondaryValue, notes)
@@ -129,14 +172,18 @@ fun AddEditVaultItemSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = requestClose,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
+        BackHandler(enabled = hasUnsavedChanges) {
+            showDiscardDialog = true
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 6.dp)
                 .testTag("add_edit_vault_sheet"),
@@ -237,7 +284,7 @@ fun AddEditVaultItemSheet(
                                 modifier = Modifier.size(16.dp),
                             )
                         },
-                        modifier = Modifier.testTag("vault_form_cat_${cat.name.lowercase()}"),
+                        modifier = Modifier.testTag("vault_form_cat_${cat.name.lowercase(Locale.US)}"),
                     )
                 }
             }
@@ -449,14 +496,23 @@ fun AddEditVaultItemSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                val saveInteraction = remember { MutableInteractionSource() }
+                val deleteInteraction = remember { MutableInteractionSource() }
                 if (isEditing && onDelete != null) {
                     OutlinedButton(
-                        onClick = { showDeleteConfirm = true },
+                        onClick = {
+                            if (motionPrefs.hapticsEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            showDeleteConfirm = true
+                        },
+                        interactionSource = deleteInteraction,
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = MaterialTheme.colorScheme.error,
                         ),
                         modifier = Modifier
                             .height(50.dp)
+                            .vadeTapScale(deleteInteraction, pressedScale = 0.94f)
                             .testTag("vault_delete_btn"),
                     ) {
                         Icon(Icons.Filled.DeleteOutline, contentDescription = "Sil", modifier = Modifier.size(18.dp))
@@ -464,9 +520,12 @@ fun AddEditVaultItemSheet(
                 }
                 Button(
                     onClick = {
+                        if (motionPrefs.hapticsEnabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
                         when {
                             title.trim().isBlank() -> errorMessage = "Lütfen bir başlık girin."
-                            primaryValue.trim().isBlank() -> errorMessage = "Lütfen ${category.primaryLabelTr.lowercase()} girin."
+                            primaryValue.trim().isBlank() -> errorMessage = "Lütfen ${category.primaryLabelTr} bilgisini girin."
                             else -> onSave(
                                 title.trim(),
                                 category,
@@ -481,9 +540,11 @@ fun AddEditVaultItemSheet(
                         }
                     },
                     enabled = decryptedLoaded,
+                    interactionSource = saveInteraction,
                     modifier = Modifier
                         .weight(1f)
                         .height(50.dp)
+                        .vadeTapScale(saveInteraction, pressedScale = 0.96f)
                         .testTag("vault_save_btn"),
                 ) {
                     Text(
@@ -495,6 +556,16 @@ fun AddEditVaultItemSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
         }
+    }
+
+    if (showDiscardDialog) {
+        UnsavedChangesConfirmDialog(
+            onStay = { showDiscardDialog = false },
+            onDiscard = {
+                showDiscardDialog = false
+                onDismiss()
+            },
+        )
     }
 
     if (showDeleteConfirm && existingEntity != null && onDelete != null) {

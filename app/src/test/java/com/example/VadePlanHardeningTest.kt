@@ -87,17 +87,28 @@ class VadePlanHardeningTest {
         val cipher = SecretCipher(keyProvider = keyProvider, base64 = JvmBase64Codec)
 
         val encrypted = cipher.encrypt("AIzaSyWillInvalidateKey")
+        val siblingEncrypted = cipher.encrypt("AIzaSySiblingMustSurvive")
         // Simulate Keystore invalidation by rotating key underneath
         keyProvider.resetKey()
         val resetsBefore = keyProvider.resetCount
 
         val afterKeyInvalidation = cipher.decrypt(encrypted)
         assertEquals(SecretDecryptResult.Corrupted, afterKeyInvalidation)
-        assertTrue(keyProvider.resetCount > resetsBefore)
+        // Decryption failure must NEVER reset the shared master key
+        assertEquals(resetsBefore, keyProvider.resetCount)
 
-        // Corrupted Base64 payload also fails gracefully
+        // Fresh value encrypted under current key still decrypts after a corrupted sibling
+        val freshEncrypted = cipher.encrypt("AIzaSyFreshSecretStillValid")
+        assertEquals(SecretDecryptResult.Corrupted, cipher.decrypt(siblingEncrypted))
+        assertEquals(resetsBefore, keyProvider.resetCount)
+        val freshDecrypted = cipher.decrypt(freshEncrypted)
+        assertTrue(freshDecrypted is SecretDecryptResult.Success)
+        assertEquals("AIzaSyFreshSecretStillValid", (freshDecrypted as SecretDecryptResult.Success).plainText)
+
+        // Corrupted Base64 payload also fails gracefully without wiping key
         val badBase64 = cipher.decrypt("${SecretCipher.ENCRYPTED_PREFIX}***not-valid-base64***")
         assertEquals(SecretDecryptResult.Corrupted, badBase64)
+        assertEquals(resetsBefore, keyProvider.resetCount)
     }
 
     @Test

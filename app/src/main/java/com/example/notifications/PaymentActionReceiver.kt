@@ -6,6 +6,7 @@ import android.content.Intent
 import androidx.core.app.NotificationManagerCompat
 import com.example.data.local.VadePlanDatabase
 import com.example.widget.VadePlanWidgetProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -24,26 +25,37 @@ class PaymentActionReceiver : BroadcastReceiver() {
                 val dao = VadePlanDatabase.getInstance(appContext).vadePlanDao()
                 when (action) {
                     ACTION_MARK_PAID -> {
-                        dao.setInstallmentPaid(
-                            installmentId = installmentId,
-                            isPaid = true,
-                            paidAtMillis = System.currentTimeMillis(),
-                        )
+                        val existing = dao.getInstallmentByIdOnce(installmentId)
+                        if (existing != null && !existing.isAmountPending) {
+                            dao.setInstallmentPaid(
+                                installmentId = installmentId,
+                                isPaid = true,
+                                paidAtMillis = System.currentTimeMillis(),
+                            )
+                            if (notificationId > 0) {
+                                NotificationManagerCompat.from(appContext).cancel(notificationId)
+                            }
+                            VadePlanWidgetProvider.requestUpdate(appContext)
+                        }
                     }
                     ACTION_SNOOZE_ONE_DAY -> {
                         val existing = dao.getInstallmentByIdOnce(installmentId)
-                        if (existing != null) {
+                        if (existing != null && !existing.isPaid) {
                             dao.updateInstallmentDueDate(
                                 installmentId = installmentId,
                                 dueDateEpochDay = existing.dueDateEpochDay + 1L,
                             )
+                            if (notificationId > 0) {
+                                NotificationManagerCompat.from(appContext).cancel(notificationId)
+                            }
+                            VadePlanWidgetProvider.requestUpdate(appContext)
                         }
                     }
                 }
-                if (notificationId > 0) {
-                    NotificationManagerCompat.from(appContext).cancel(notificationId)
-                }
-                VadePlanWidgetProvider.requestUpdate(appContext)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep receiver resilient against transient DB/system failures
             } finally {
                 pendingResult.finish()
             }

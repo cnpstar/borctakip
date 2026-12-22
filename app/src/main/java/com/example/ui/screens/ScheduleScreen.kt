@@ -1,9 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,12 +46,18 @@ import com.example.ui.DayDensityPoint
 import com.example.data.model.InstallmentWithDebt
 import com.example.ui.ScheduleStatusFilter
 import com.example.ui.VadePlanUiState
-import com.example.ui.components.InstallmentRowCard
+import com.example.ui.components.SwipeableInstallmentCard
+import com.example.ui.components.LocalMotionPrefs
 import com.example.ui.components.MonthNavigatorBar
 import com.example.ui.components.maskedCurrency
+import com.example.ui.components.vadeEntrance
+import com.example.ui.components.vadePressScale
+import com.example.ui.components.vadeTabTransition
+import com.example.ui.components.vadeTapScale
 import com.example.ui.theme.AmountBodyStyle
 import com.example.ui.theme.LocalVadeColors
 import java.util.Calendar
+import java.util.Locale
 import java.util.TimeZone
 
 @Composable
@@ -63,9 +70,11 @@ fun ScheduleScreen(
     onToggleInstallmentPaid: (Long, Boolean) -> Unit,
     onEnterStatementAmount: (InstallmentWithDebt) -> Unit,
     onOpenDebtDetail: (Long) -> Unit,
+    onSnoozeInstallment: (InstallmentWithDebt) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val vade = LocalVadeColors.current
+    val motionPrefs = LocalMotionPrefs.current
     val monthTotal = uiState.scheduleItems.sumOf { it.installment.amount }
     val monthPaid = uiState.scheduleItems.filter { it.installment.isPaid }.sumOf { it.installment.amount }
     val monthRemaining = uiState.scheduleItems.filter { !it.installment.isPaid }.sumOf { it.installment.amount }
@@ -91,12 +100,25 @@ fun ScheduleScreen(
         }
 
         item(key = "payment_density_heatmap") {
-            PaymentDensityHeatmapCard(
-                yearMonth = uiState.scheduleMonth,
-                densities = uiState.scheduleDayDensities,
-                selectedDayEpoch = uiState.scheduleSelectedDayEpoch,
-                onToggleDay = onToggleSelectedDay,
-            )
+            AnimatedContent(
+                targetState = uiState.scheduleMonth,
+                transitionSpec = {
+                    vadeTabTransition(
+                        targetIndex = targetState.year * 12 + targetState.month,
+                        initialIndex = initialState.year * 12 + initialState.month,
+                        animationsEnabled = motionPrefs.animationsEnabled,
+                    )
+                },
+                contentKey = { it.year * 12 + it.month },
+                label = "schedule_heatmap_month_transition",
+            ) { targetMonth ->
+                PaymentDensityHeatmapCard(
+                    yearMonth = targetMonth,
+                    densities = uiState.scheduleDayDensities,
+                    selectedDayEpoch = uiState.scheduleSelectedDayEpoch,
+                    onToggleDay = onToggleSelectedDay,
+                )
+            }
         }
 
         item(key = "schedule_filters") {
@@ -108,6 +130,7 @@ fun ScheduleScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 uiState.scheduleSelectedDayEpoch?.let { selectedEpoch ->
+                    val clearDayInteraction = remember { MutableInteractionSource() }
                     InputChip(
                         selected = true,
                         onClick = { onToggleSelectedDay(null) },
@@ -119,16 +142,23 @@ fun ScheduleScreen(
                                 modifier = Modifier.size(16.dp),
                             )
                         },
-                        modifier = Modifier.testTag("schedule_clear_day_chip"),
+                        interactionSource = clearDayInteraction,
+                        modifier = Modifier
+                            .vadeTapScale(clearDayInteraction)
+                            .testTag("schedule_clear_day_chip"),
                     )
                 }
 
                 ScheduleStatusFilter.entries.forEach { filter ->
+                    val chipInteraction = remember { MutableInteractionSource() }
                     FilterChip(
                         selected = uiState.scheduleFilter == filter,
                         onClick = { onSelectFilter(filter) },
                         label = { Text(filter.labelTr) },
-                        modifier = Modifier.testTag("schedule_filter_${filter.name.lowercase()}"),
+                        interactionSource = chipInteraction,
+                        modifier = Modifier
+                            .vadeTapScale(chipInteraction)
+                            .testTag("schedule_filter_${filter.name.lowercase(Locale.US)}"),
                     )
                 }
             }
@@ -136,7 +166,9 @@ fun ScheduleScreen(
 
         item(key = "schedule_totals_strip") {
             Surface(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .vadeEntrance(1),
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surface,
             ) {
@@ -253,13 +285,14 @@ fun ScheduleScreen(
                     items = dayItems,
                     key = { "sched_item_${it.installment.id}" },
                 ) { item ->
-                    InstallmentRowCard(
+                    SwipeableInstallmentCard(
                         item = item,
                         onTogglePaid = { markPaid ->
                             onToggleInstallmentPaid(item.installment.id, markPaid)
                         },
-                        onClick = { onOpenDebtDetail(item.debt.id) },
+                        onSnoozeOneDay = { onSnoozeInstallment(item) },
                         onEnterStatementAmount = { onEnterStatementAmount(item) },
+                        onClick = { onOpenDebtDetail(item.debt.id) },
                     )
                 }
             }
@@ -417,7 +450,7 @@ private fun PaymentDensityHeatmapCard(
                                                 else -> Modifier
                                             }
                                         )
-                                        .clickable { onToggleDay(dayPoint.epochDay) }
+                                        .vadePressScale(pressedScale = 0.90f) { onToggleDay(dayPoint.epochDay) }
                                         .testTag("heatmap_day_${dayPoint.dayOfMonth}"),
                                     contentAlignment = Alignment.Center,
                                 ) {

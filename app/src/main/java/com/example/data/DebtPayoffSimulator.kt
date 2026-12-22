@@ -57,7 +57,7 @@ object DebtPayoffSimulator {
         // Ongoing utility/subscription bills and unbilled (pending) credit card cycles
         // are not fixed-maturity debts and must not distort the debt-free target date.
         return debts
-            .filter { it.debt.category != DebtCategory.SUBSCRIPTION_BILL }
+            .filter { !it.debt.isArchived && it.debt.category != DebtCategory.SUBSCRIPTION_BILL }
             .flatMap { it.installments }
             .filter { !it.isPaid && !it.isAmountPending && it.amount > 0.01 }
             .maxOfOrNull { it.dueDateEpochDay }
@@ -86,7 +86,9 @@ object DebtPayoffSimulator {
     ): PayoffSimulationResult {
         val currentYm = DateUtils.currentYearMonth()
         val activeDebts = debts.filter {
-            it.debt.category != DebtCategory.SUBSCRIPTION_BILL && it.remainingTotal > 0.01
+            !it.debt.isArchived &&
+                it.debt.category != DebtCategory.SUBSCRIPTION_BILL &&
+                it.remainingTotal > 0.01
         }
         if (activeDebts.isEmpty()) {
             return PayoffSimulationResult(
@@ -125,8 +127,12 @@ object DebtPayoffSimulator {
                 // payments (including 1-period single/revolving payoffs) amortize in exact period count.
                 val n = unpaid.size
                 val factor = (1.0 + effRate).pow(n.toDouble())
-                val pv = avgPayment * (factor - 1.0) / (effRate * factor)
-                pv.coerceIn(1.0, dwi.remainingTotal)
+                val pv = if (factor.isFinite()) {
+                    avgPayment * (factor - 1.0) / (effRate * factor)
+                } else {
+                    avgPayment / effRate
+                }
+                pv.coerceIn(minOf(1.0, dwi.remainingTotal), dwi.remainingTotal)
             } else {
                 dwi.remainingTotal
             }

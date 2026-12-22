@@ -300,5 +300,5 @@ data class ReminderSettings(
     val reminderMinute: Int = 0,
 ) {
     val formattedTime: String
-        get() = "%02d:%02d".format(reminderHour.coerceIn(0, 23), reminderMinute.coerceIn(0, 59))
+        get() = String.format(java.util.Locale.US, "%02d:%02d", reminderHour.coerceIn(0, 23), reminderMinute.coerceIn(0, 59))
 }

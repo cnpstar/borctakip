@@ -25,6 +25,9 @@ import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,8 +60,10 @@ import com.example.data.model.AnnualExpenseCategory
 import com.example.data.model.AnnualExpenseEntity
 import com.example.data.model.AnnualRecurrence
 import com.example.data.model.TagUtils
+import com.example.ui.components.maskedCurrency
 import com.example.ui.theme.AmountBodyStyle
 import com.example.ui.theme.LocalVadeColors
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -104,6 +109,13 @@ fun AddAnnualExpenseSheet(
     var warningDaysBefore by remember(editingExpense?.id) {
         mutableIntStateOf(editingExpense?.effectiveWarningDays ?: category.legalRenewalWindowDays)
     }
+    val initialTags = remember(editingExpense?.id) {
+        if (editingExpense != null) {
+            TagUtils.parseTags(editingExpense.tags)
+        } else {
+            listOf(AnnualExpenseCategory.TRAFFIC_INSURANCE.defaultTag)
+        }
+    }
     var selectedTags by remember(editingExpense?.id) {
         mutableStateOf(
             if (editingExpense != null) {
@@ -117,6 +129,7 @@ fun AddAnnualExpenseSheet(
     var notes by remember(editingExpense?.id) { mutableStateOf(editingExpense?.notes.orEmpty()) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
 
     var titleError by remember { mutableStateOf<String?>(null) }
     var amountError by remember { mutableStateOf<String?>(null) }
@@ -125,6 +138,7 @@ fun AddAnnualExpenseSheet(
         amountText.isNotBlank() ||
             notes.isNotBlank() ||
             customTagInput.isNotBlank() ||
+            selectedTags != listOf(category.defaultTag) ||
             title != category.titleTr
     } else {
         title != editingExpense.title ||
@@ -133,6 +147,7 @@ fun AddAnnualExpenseSheet(
             amountText != initialAmountStr ||
             nextDueDateEpochDay != initialDateDay ||
             warningDaysBefore != editingExpense.effectiveWarningDays ||
+            selectedTags != initialTags ||
             notes != editingExpense.notes ||
             customTagInput.isNotBlank()
     }
@@ -146,7 +161,7 @@ fun AddAnnualExpenseSheet(
         onRequestConfirmDiscard = { showDiscardDialog = true },
     )
 
-    val parsedAmount = amountText.replace(",", ".").trim().toDoubleOrNull() ?: 0.0
+    val parsedAmount = DateUtils.parseTurkishDouble(amountText) ?: 0.0
     val previewAnnual = parsedAmount * recurrence.cyclesPerYear
     val previewMonthlyReserve = previewAnnual / 12.0
 
@@ -156,7 +171,7 @@ fun AddAnnualExpenseSheet(
             titleError = "Lütfen gider başlığını girin."
             valid = false
         }
-        val amt = amountText.replace(",", ".").trim().toDoubleOrNull()
+        val amt = DateUtils.parseTurkishDouble(amountText)
         if (amt == null || amt <= 0.0) {
             amountError = "Lütfen geçerli bir tutar girin."
             valid = false
@@ -202,7 +217,7 @@ fun AddAnnualExpenseSheet(
                     accentColor = accentColor,
                     liveMetricLabel = "Aylık Yedek (Sinking Fund)",
                     liveMetricValue = if (parsedAmount > 0.0) {
-                        "${DateUtils.formatCurrency(previewMonthlyReserve, false)} / ay"
+                        "${maskedCurrency(previewMonthlyReserve, false)} / ay"
                     } else {
                         "Tutar girin"
                     },
@@ -237,7 +252,7 @@ fun AddAnnualExpenseSheet(
                                     }
                                 },
                                 label = { Text("${cat.shortTitleTr} (${cat.legalRenewalWindowDays}g)") },
-                                modifier = Modifier.testTag("annual_cat_${cat.name.lowercase()}"),
+                                modifier = Modifier.testTag("annual_cat_${cat.name.lowercase(Locale.US)}"),
                             )
                         }
                     }
@@ -289,7 +304,7 @@ fun AddAnnualExpenseSheet(
                                 selected = recurrence == rec,
                                 onClick = { recurrence = rec },
                                 label = { Text(rec.titleTr) },
-                                modifier = Modifier.testTag("annual_rec_${rec.name.lowercase()}"),
+                                modifier = Modifier.testTag("annual_rec_${rec.name.lowercase(Locale.US)}"),
                             )
                         }
                     }
@@ -369,13 +384,13 @@ fun AddAnnualExpenseSheet(
                                     color = accentColor,
                                 )
                                 Text(
-                                    text = "Her ay kenara ayır: ${DateUtils.formatCurrency(previewMonthlyReserve, false)}",
+                                    text = "Her ay kenara ayır: ${maskedCurrency(previewMonthlyReserve, false)}",
                                     style = AmountBodyStyle,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = "Yıllık toplam etki: ${DateUtils.formatCurrency(previewAnnual, false)}",
+                                    text = "Yıllık toplam etki: ${maskedCurrency(previewAnnual, false)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -486,7 +501,7 @@ fun AddAnnualExpenseSheet(
                 primaryTestTag = "save_annual_btn",
                 accentColor = accentColor,
                 onDeleteClick = if (editingExpense != null && onDelete != null) {
-                    { onDelete(editingExpense.id) }
+                    { showDeleteDialog = true }
                 } else {
                     null
                 },
@@ -526,6 +541,35 @@ fun AddAnnualExpenseSheet(
             onDiscard = {
                 showDiscardDialog = false
                 onDismiss()
+            },
+        )
+    }
+
+    if (showDeleteDialog && editingExpense != null && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            title = { Text("Yıllık Gideri Sil", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("\"${editingExpense.title}\" kaydını kalıcı olarak silmek istediğinize emin misiniz?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteDialog = false
+                        onDelete(editingExpense.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_annual_btn"),
+                ) {
+                    Text("Evet, Sil")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDialog = false }) {
+                    Text("Vazgeç")
+                }
             },
         )
     }

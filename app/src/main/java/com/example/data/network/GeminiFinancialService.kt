@@ -1,5 +1,6 @@
 package com.example.data.network
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -79,6 +80,7 @@ data class AiFinancialReport(
             put("progressFromPastAnalyses", progressFromPastAnalyses)
             put("modelUsed", modelUsed)
             put("fallbackFromModel", fallbackFromModel)
+            put("primaryModelWasNotFound", primaryModelWasNotFound)
             put("focus", focus.key)
             put("generatedAtMillis", generatedAtMillis)
             put(
@@ -148,6 +150,7 @@ data class AiFinancialReport(
                     savingsAndGoldTips = tips,
                     modelUsed = obj.optString("modelUsed", ""),
                     fallbackFromModel = obj.optString("fallbackFromModel", ""),
+                    primaryModelWasNotFound = obj.optBoolean("primaryModelWasNotFound", false),
                     focus = AiAdviceFocus.fromKeySafe(obj.optString("focus", "")),
                     generatedAtMillis = obj.optLong("generatedAtMillis", System.currentTimeMillis()),
                 )
@@ -167,6 +170,7 @@ private sealed interface SingleCallOutcome {
     data class RetryableFailure(
         val shortReasonTr: String,
         val userMessageTr: String,
+        val httpCode: Int? = null,
         val isNotFound: Boolean = false,
         val isOverloaded503: Boolean = false,
     ) : SingleCallOutcome
@@ -177,6 +181,8 @@ class GeminiFinancialService(
     baseClient: OkHttpClient = OkHttpClient(),
 ) {
     private val client: OkHttpClient = baseClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(95, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
@@ -252,6 +258,8 @@ class GeminiFinancialService(
                         )
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Result.failure(IOException(mapExceptionToTurkish(e, cleanKey)))
             }
@@ -281,7 +289,7 @@ class GeminiFinancialService(
 
         fun enqueue(model: String) {
             val clean = model.trim()
-            if (clean.isNotBlank() && queuedSet.add(clean)) {
+            if (clean.isNotBlank() && VALID_MODEL_NAME_REGEX.matches(clean) && queuedSet.add(clean)) {
                 candidates.addLast(clean)
             }
         }
@@ -308,6 +316,7 @@ class GeminiFinancialService(
                 onStatusUpdate("$initialModel $prevShortReason — yedek model ($model) deneniyor...")
             }
 
+            var usedResponseSchema = true
             var outcome = callGenerateContent(
                 apiKey = cleanKey,
                 modelName = model,
@@ -316,13 +325,14 @@ class GeminiFinancialService(
                 userProfileContext = userProfileContext,
                 pastAnalysesContext = pastAnalysesContext,
                 responseTone = responseTone,
-                useResponseSchema = true,
+                useResponseSchema = usedResponseSchema,
             )
 
             // If schema parameter itself caused 400 on a legacy model, retry once without responseSchema
             if (outcome is SingleCallOutcome.RetryableFailure &&
-                outcome.shortReasonTr.contains("400")
+                outcome.httpCode == 400
             ) {
+                usedResponseSchema = false
                 outcome = callGenerateContent(
                     apiKey = cleanKey,
                     modelName = model,
@@ -347,7 +357,7 @@ class GeminiFinancialService(
                     userProfileContext = userProfileContext,
                     pastAnalysesContext = pastAnalysesContext,
                     responseTone = responseTone,
-                    useResponseSchema = true,
+                    useResponseSchema = usedResponseSchema,
                 )
             }
 
@@ -466,6 +476,12 @@ class GeminiFinancialService(
         responseTone: com.example.data.model.AiResponseTone,
         useResponseSchema: Boolean,
     ): SingleCallOutcome {
+        if (!VALID_MODEL_NAME_REGEX.matches(modelName)) {
+            return SingleCallOutcome.RetryableFailure(
+                shortReasonTr = "geçersiz model adına sahip",
+                userMessageTr = "Model adı geçersiz biçimde.",
+            )
+        }
         return try {
             val hasPastAnalyses = pastAnalysesContext.isNotBlank()
             val hasUserProfile = userProfileContext.isNotBlank()
@@ -573,24 +589,29 @@ class GeminiFinancialService(
                         code == 404 -> SingleCallOutcome.RetryableFailure(
                             shortReasonTr = "bulunamadı (404)",
                             userMessageTr = msgTr,
+                            httpCode = code,
                             isNotFound = true,
                         )
                         code == 503 -> SingleCallOutcome.RetryableFailure(
                             shortReasonTr = "yoğun (503)",
                             userMessageTr = msgTr,
+                            httpCode = code,
                             isOverloaded503 = true,
                         )
                         code == 429 -> SingleCallOutcome.RetryableFailure(
                             shortReasonTr = "kota sınırında (429)",
                             userMessageTr = msgTr,
+                            httpCode = code,
                         )
                         code in 500..599 -> SingleCallOutcome.RetryableFailure(
                             shortReasonTr = "sunucu hatası ($code)",
                             userMessageTr = msgTr,
+                            httpCode = code,
                         )
                         else -> SingleCallOutcome.RetryableFailure(
                             shortReasonTr = "hata verdi ($code)",
                             userMessageTr = msgTr,
+                            httpCode = code,
                         )
                     }
                 }
@@ -632,6 +653,8 @@ class GeminiFinancialService(
 
                 SingleCallOutcome.Success(parsed)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: SocketTimeoutException) {
             SingleCallOutcome.RetryableFailure(
                 shortReasonTr = "zaman aşımına uğradı",
@@ -798,13 +821,50 @@ class GeminiFinancialService(
         )
     }
 
-    private fun unescapeJsonString(input: String): String =
-        input
-            .replace("\\n", "\n")
-            .replace("\\r", "")
-            .replace("\\t", " ")
-            .replace("\\\"", "\"")
-            .replace("\\\\", "\\")
+    private fun unescapeJsonString(input: String): String {
+        if (!input.contains('\\')) return input
+        val sb = StringBuilder(input.length)
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            if (ch == '\\' && i + 1 < input.length) {
+                when (val next = input[i + 1]) {
+                    '\\' -> { sb.append('\\'); i += 2 }
+                    '/' -> { sb.append('/'); i += 2 }
+                    '"' -> { sb.append('"'); i += 2 }
+                    'n' -> { sb.append('\n'); i += 2 }
+                    'r' -> { sb.append('\r'); i += 2 }
+                    't' -> { sb.append('\t'); i += 2 }
+                    'b' -> { sb.append('\b'); i += 2 }
+                    'f' -> { sb.append('\u000C'); i += 2 }
+                    'u' -> {
+                        if (i + 5 < input.length) {
+                            val hex = input.substring(i + 2, i + 6)
+                            val codePoint = hex.toIntOrNull(16)
+                            if (codePoint != null) {
+                                sb.append(codePoint.toChar())
+                                i += 6
+                            } else {
+                                sb.append(ch)
+                                i += 1
+                            }
+                        } else {
+                            sb.append(ch)
+                            i += 1
+                        }
+                    }
+                    else -> {
+                        sb.append(next)
+                        i += 2
+                    }
+                }
+            } else {
+                sb.append(ch)
+                i += 1
+            }
+        }
+        return sb.toString()
+    }
 
     private fun normalizeRiskLevel(raw: String): String {
         val up = raw.trim().uppercase()
@@ -856,6 +916,7 @@ class GeminiFinancialService(
         const val AI_STUDIO_API_KEY_URL = "https://aistudio.google.com/apikey"
 
         private val API_KEY_PATTERN = Regex("AIza[0-9A-Za-z\\-_]{20,}")
+        private val VALID_MODEL_NAME_REGEX = Regex("^[a-zA-Z0-9._-]{1,80}$")
 
         fun sanitizeSensitiveText(input: String, apiKey: String = ""): String {
             if (input.isBlank()) return ""

@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,7 +54,9 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -102,7 +105,10 @@ fun PortfolioPerformanceAndIncomeCard(
     modifier: Modifier = Modifier,
 ) {
     val vade = LocalVadeColors.current
-    val privacyMode = LocalPrivacyMode.current
+    val fmt = LocalDisplayFormat.current
+    val privacyMode = fmt.privacyMode || LocalPrivacyMode.current
+    val motionPrefs = LocalMotionPrefs.current
+    val haptic = LocalHapticFeedback.current
 
     var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Performans, 1 = Gelir
     var selectedRange by rememberSaveable { mutableStateOf(PerformanceRangeOption.M3) }
@@ -195,11 +201,20 @@ fun PortfolioPerformanceAndIncomeCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     PerformanceRangeOption.entries.forEach { rangeOpt ->
+                        val chipInteraction = remember { MutableInteractionSource() }
                         FilterChip(
                             selected = selectedRange == rangeOpt,
-                            onClick = { selectedRange = rangeOpt },
+                            onClick = {
+                                if (motionPrefs.hapticsEnabled) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                selectedRange = rangeOpt
+                            },
+                            interactionSource = chipInteraction,
                             label = { Text(rangeOpt.label) },
-                            modifier = Modifier.testTag("stock_range_${rangeOpt.name.lowercase()}"),
+                            modifier = Modifier
+                                .vadeTapScale(chipInteraction, pressedScale = 0.93f)
+                                .testTag("stock_range_${rangeOpt.name.lowercase(Locale.US)}"),
                         )
                     }
                 }
@@ -270,17 +285,35 @@ fun PortfolioPerformanceAndIncomeCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val monthlyInteraction = remember { MutableInteractionSource() }
+                    val yearlyInteraction = remember { MutableInteractionSource() }
                     FilterChip(
                         selected = !incomeYearlyMode,
-                        onClick = { incomeYearlyMode = false },
+                        onClick = {
+                            if (motionPrefs.hapticsEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            incomeYearlyMode = false
+                        },
+                        interactionSource = monthlyInteraction,
                         label = { Text("Aylık") },
-                        modifier = Modifier.testTag("stock_income_monthly_chip"),
+                        modifier = Modifier
+                            .vadeTapScale(monthlyInteraction, pressedScale = 0.93f)
+                            .testTag("stock_income_monthly_chip"),
                     )
                     FilterChip(
                         selected = incomeYearlyMode,
-                        onClick = { incomeYearlyMode = true },
+                        onClick = {
+                            if (motionPrefs.hapticsEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            incomeYearlyMode = true
+                        },
+                        interactionSource = yearlyInteraction,
                         label = { Text("Yıllık") },
-                        modifier = Modifier.testTag("stock_income_yearly_chip"),
+                        modifier = Modifier
+                            .vadeTapScale(yearlyInteraction, pressedScale = 0.93f)
+                            .testTag("stock_income_yearly_chip"),
                     )
                 }
 
@@ -359,9 +392,14 @@ private fun InteractiveDualLineChart(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                val fmt = LocalDisplayFormat.current
                 val sign = if (deltaTry >= 0.0) "+" else ""
                 Text(
-                    text = if (privacyMode) "••••" else "$sign${DateUtils.formatCurrency(deltaTry, false)} ($sign${String.format(Locale.forLanguageTag("tr-TR"), "%.1f", deltaPct)}%)",
+                    text = if (privacyMode) {
+                        DisplayFormatters.formatMaskedValue(fmt.privacyMaskStyle, "₺")
+                    } else {
+                        "$sign${DateUtils.formatCurrency(deltaTry, false)} ($sign${String.format(Locale.forLanguageTag("tr-TR"), "%.1f", deltaPct)}%)"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = deltaColor,
@@ -555,6 +593,8 @@ private fun InteractiveIncomeBarChart(
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {
+                    val fmt = LocalDisplayFormat.current
+                    val privacy = fmt.privacyMode || LocalPrivacyMode.current
                     val sign = if (active.realizedPnLTry >= 0.0) "+" else ""
                     Text(
                         text = "Realize K/Z",
@@ -562,7 +602,11 @@ private fun InteractiveIncomeBarChart(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "$sign${maskedCurrency(active.realizedPnLTry)}",
+                        text = if (privacy) {
+                            DisplayFormatters.formatMaskedValue(fmt.privacyMaskStyle, "₺")
+                        } else {
+                            "$sign${DateUtils.formatCurrency(active.realizedPnLTry, showDecimals = fmt.showDecimals)}"
+                        },
                         style = AmountBodyStyle,
                         fontWeight = FontWeight.SemiBold,
                         color = if (active.realizedPnLTry >= 0.0) realizedProfitColor else realizedLossColor,
@@ -734,6 +778,8 @@ fun PortfolioAllocationDonutCard(
                 )
             }
 
+            val motionPrefs = LocalMotionPrefs.current
+            val haptic = LocalHapticFeedback.current
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -741,14 +787,21 @@ fun PortfolioAllocationDonutCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 AllocationTab.entries.forEach { tab ->
+                    val chipInteraction = remember { MutableInteractionSource() }
                     FilterChip(
                         selected = activeTab == tab,
                         onClick = {
+                            if (motionPrefs.hapticsEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
                             activeTab = tab
                             selectedKey = null
                         },
+                        interactionSource = chipInteraction,
                         label = { Text(tab.label) },
-                        modifier = Modifier.testTag("stock_alloc_tab_${tab.name.lowercase()}"),
+                        modifier = Modifier
+                            .vadeTapScale(chipInteraction, pressedScale = 0.93f)
+                            .testTag("stock_alloc_tab_${tab.name.lowercase(Locale.US)}"),
                     )
                 }
             }
@@ -865,7 +918,7 @@ fun PortfolioAllocationDonutCard(
                                     if (isSelected) color.copy(alpha = 0.12f)
                                     else Color.Transparent
                                 )
-                                .clickable {
+                                .vadePressScale(pressedScale = 0.98f) {
                                     selectedKey = if (isSelected) null else slice.key
                                 }
                                 .padding(horizontal = 8.dp, vertical = 6.dp)
@@ -924,12 +977,23 @@ private fun ChartSegmentPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val motionPrefs = LocalMotionPrefs.current
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
-        onClick = onClick,
+        onClick = {
+            if (motionPrefs.hapticsEnabled) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            onClick()
+        },
+        interactionSource = interactionSource,
         shape = MaterialTheme.shapes.medium,
         color = if (selected) MaterialTheme.colorScheme.primaryContainer
         else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-        modifier = modifier.heightIn(min = 48.dp),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .vadeTapScale(interactionSource, pressedScale = 0.95f),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),

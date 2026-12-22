@@ -2,8 +2,8 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,12 +55,17 @@ import com.example.data.model.LedgerDirection
 import com.example.data.model.PersonalLedgerEntity
 import com.example.ui.LedgerFilter
 import com.example.ui.VadePlanUiState
+import com.example.ui.components.DisplayFormatters
+import com.example.ui.components.LocalDisplayFormat
 import com.example.ui.components.LocalPrivacyMode
 import com.example.ui.components.StatusPill
 import com.example.ui.components.maskedCurrency
+import com.example.ui.components.vadePressScale
+import com.example.ui.components.vadeTapScale
 import com.example.ui.theme.AmountBodyStyle
 import com.example.ui.theme.AmountTitleStyle
 import com.example.ui.theme.LocalVadeColors
+import java.util.Locale
 
 fun LazyListScope.personalLedgerSectionItems(
     uiState: VadePlanUiState,
@@ -88,11 +94,15 @@ fun LazyListScope.personalLedgerSectionItems(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             LedgerFilter.entries.forEach { filter ->
+                val chipInteraction = remember { MutableInteractionSource() }
                 FilterChip(
                     selected = uiState.ledgerFilter == filter,
                     onClick = { onSelectFilter(filter) },
                     label = { Text(filter.labelTr) },
-                    modifier = Modifier.testTag("ledger_filter_${filter.name.lowercase()}"),
+                    interactionSource = chipInteraction,
+                    modifier = Modifier
+                        .vadeTapScale(chipInteraction)
+                        .testTag("ledger_filter_${filter.name.lowercase(Locale.US)}"),
                 )
             }
         }
@@ -184,7 +194,8 @@ private fun PersonalLedgerHeroCard(
 ) {
     val vade = LocalVadeColors.current
     val netTry = receivableTry - payableTry
-    val isPrivacy = LocalPrivacyMode.current
+    val displayFormat = LocalDisplayFormat.current
+    val isPrivacy = displayFormat.privacyMode || LocalPrivacyMode.current
     val gradient = Brush.linearGradient(colors = listOf(vade.heroStart, vade.heroEnd))
 
     Box(
@@ -212,7 +223,7 @@ private fun PersonalLedgerHeroCard(
                     )
                     Text(
                         text = if (isPrivacy) {
-                            "•••• ₺"
+                            DisplayFormatters.formatMaskedValue(displayFormat.privacyMaskStyle, "₺")
                         } else {
                             (if (netTry >= 0.0) "+" else "") + DateUtils.formatCurrency(netTry, false)
                         },
@@ -227,7 +238,10 @@ private fun PersonalLedgerHeroCard(
                     color = Color.White.copy(alpha = 0.16f),
                     modifier = Modifier
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable(enabled = !isLoadingRates, onClick = onRefreshRates)
+                        .then(
+                            if (!isLoadingRates) Modifier.vadePressScale(pressedScale = 0.94f, onClick = onRefreshRates)
+                            else Modifier
+                        )
                         .testTag("refresh_gold_price_pill"),
                 ) {
                     Row(
@@ -325,9 +339,10 @@ private fun PersonalLedgerRowCard(
         isReceivable -> vade.paid
         else -> vade.overdue
     }
-    val isPrivacy = LocalPrivacyMode.current
+    val displayFormat = LocalDisplayFormat.current
+    val isPrivacy = displayFormat.privacyMode || LocalPrivacyMode.current
     val nativeFormatted = if (isPrivacy) {
-        "•••• ${entry.currency.symbol}"
+        DisplayFormatters.formatMaskedValue(displayFormat.privacyMaskStyle, entry.currency.symbol)
     } else {
         FinanceAnalyticsEngine.formatLedgerNativeAmount(entry.amount, entry.currency)
     }
@@ -338,7 +353,7 @@ private fun PersonalLedgerRowCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.large)
-            .clickable(onClick = onClick)
+            .vadePressScale(onClick = onClick)
             .testTag("ledger_card_${entry.id}"),
     ) {
         Row(

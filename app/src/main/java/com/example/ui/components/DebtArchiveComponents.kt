@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,6 +63,8 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -387,7 +390,7 @@ fun CreditArchiveSectionHeader(
         modifier = modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.large)
-            .clickable(onClick = onToggleExpanded)
+            .vadePressScale(pressedScale = 0.975f, onClick = onToggleExpanded)
             .testTag("credit_archive_header"),
     ) {
         Row(
@@ -483,7 +486,7 @@ fun ArchivedDebtCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.large)
-            .clickable(onClick = onOpenDetail)
+            .vadePressScale(pressedScale = 0.97f, onClick = onOpenDetail)
             .testTag("archived_debt_card_${debt.id}"),
     ) {
         Column(
@@ -687,6 +690,8 @@ fun HistoricalRateComparisonSection(
                 }
             }
 
+            val motionPrefs = LocalMotionPrefs.current
+            val haptic = LocalHapticFeedback.current
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -703,9 +708,16 @@ fun HistoricalRateComparisonSection(
                     } else {
                         ""
                     }
+                    val chipInteraction = remember { MutableInteractionSource() }
                     FilterChip(
                         selected = selectedAsset == asset,
-                        onClick = { selectedAsset = asset },
+                        onClick = {
+                            if (motionPrefs.hapticsEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            selectedAsset = asset
+                        },
+                        interactionSource = chipInteraction,
                         label = {
                             Text(
                                 text = "${asset.shortLabel}$pctSuffix",
@@ -713,7 +725,9 @@ fun HistoricalRateComparisonSection(
                                 maxLines = 1,
                             )
                         },
-                        modifier = Modifier.testTag("archive_asset_chip_${debt.id}_${asset.name.lowercase()}"),
+                        modifier = Modifier
+                            .vadeTapScale(chipInteraction, pressedScale = 0.93f)
+                            .testTag("archive_asset_chip_${debt.id}_${asset.name.lowercase(Locale.US)}"),
                     )
                 }
             }
@@ -863,9 +877,16 @@ fun HistoricalRateComparisonSection(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 tryDiff?.let { diff ->
+                                    val fmt = LocalDisplayFormat.current
+                                    val privacy = fmt.privacyMode || LocalPrivacyMode.current
                                     val prefix = if (diff >= 0.0) "+" else "-"
+                                    val diffText = if (privacy) {
+                                        DisplayFormatters.formatMaskedValue(fmt.privacyMaskStyle, "₺")
+                                    } else {
+                                        "$prefix${DateUtils.formatCurrency(abs(diff), showDecimals = false)}"
+                                    }
                                     Text(
-                                        text = "Kur farkı: $prefix${maskedCurrency(abs(diff), false)}",
+                                        text = "Kur farkı: $diffText",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (diff >= 0.0) vade.dueSoon else vade.paid,
                                         maxLines = 1,
@@ -925,7 +946,7 @@ fun EditArchivedRatesDialog(
     var goldGramText by remember(debt.id) { mutableStateOf(formatEditableRate(debt.archivedGoldGramRate)) }
     var goldQuarterText by remember(debt.id) { mutableStateOf(formatEditableRate(debt.archivedGoldQuarterRate)) }
 
-    fun parseRate(raw: String): Double? = raw.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it > 0.0 }
+    fun parseRate(raw: String): Double? = DateUtils.parseTurkishDouble(raw)?.takeIf { it > 0.0 }
 
     val parsedUsd = parseRate(usdText)
     val liveUsd = liveFx.usdToTry?.takeIf { it > 0.0 }

@@ -6,6 +6,7 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.abs
+import kotlin.math.roundToLong
 
 data class DateParts(
     val year: Int,
@@ -54,6 +55,56 @@ object DateUtils {
     )
 
     private val trLocale = Locale.forLanguageTag("tr-TR")
+    private val currencyStripRegex = Regex("[\\s\\u00A0₺$€%]")
+    private val tlStripRegex = Regex("(?i)TL")
+    private val allowedNumberCharsRegex = Regex("^[+-]?[\\d.,]+$")
+    private val singleDotThousandsRegex = Regex("^[+-]?[1-9]\\d{0,2}\\.\\d{3}$")
+    private val validNumberBodyRegex = Regex("^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)$")
+
+    fun parseTurkishDouble(raw: String): Double? =
+        parseTurkishNumber(raw = raw, singleDotIsThousands = true)
+
+    fun parseTurkishDecimal(raw: String): Double? =
+        parseTurkishNumber(raw = raw, singleDotIsThousands = false)
+
+    private fun parseTurkishNumber(raw: String, singleDotIsThousands: Boolean): Double? {
+        val cleaned = raw
+            .replace(currencyStripRegex, "")
+            .replace(tlStripRegex, "")
+        if (cleaned.isEmpty() || !cleaned.matches(allowedNumberCharsRegex)) return null
+
+        val hasDot = '.' in cleaned
+        val hasComma = ',' in cleaned
+        val normalized = when {
+            hasDot && hasComma -> {
+                val lastDot = cleaned.lastIndexOf('.')
+                val lastComma = cleaned.lastIndexOf(',')
+                val decSep = if (lastDot > lastComma) '.' else ','
+                val thouSep = if (decSep == '.') ',' else '.'
+                if (cleaned.indexOf(decSep) != cleaned.lastIndexOf(decSep)) return null
+                cleaned.replace(thouSep.toString(), "").replace(decSep, '.')
+            }
+            hasComma -> {
+                if (cleaned.indexOf(',') != cleaned.lastIndexOf(',')) return null
+                cleaned.replace(',', '.')
+            }
+            hasDot -> {
+                if (cleaned.indexOf('.') != cleaned.lastIndexOf('.')) {
+                    cleaned.replace(".", "")
+                } else if (singleDotIsThousands && cleaned.matches(singleDotThousandsRegex)) {
+                    cleaned.replace(".", "")
+                } else {
+                    cleaned
+                }
+            }
+            else -> cleaned
+        }
+
+        if (!normalized.matches(validNumberBodyRegex)) return null
+        val value = normalized.toDoubleOrNull() ?: return null
+        if (!value.isFinite()) return null
+        return if (value == 0.0) 0.0 else value
+    }
 
     fun todayEpochDay(): Long {
         val cal = Calendar.getInstance()
@@ -222,24 +273,26 @@ object DateUtils {
     }
 
     fun formatCurrency(amount: Double, showDecimals: Boolean = true): String {
+        val safeAmount = if (!amount.isFinite() || abs(amount) < 0.005) 0.0 else amount
         val symbols = DecimalFormatSymbols(trLocale).apply {
             groupingSeparator = '.'
             decimalSeparator = ','
         }
-        val hasCents = abs(amount - amount.toLong()) > 0.005
+        val hasCents = abs(safeAmount - safeAmount.toLong()) > 0.005
         val pattern = if (showDecimals && hasCents) "#,##0.00" else "#,##0"
         val df = DecimalFormat(pattern, symbols)
-        return "${df.format(amount)} ₺"
+        return "${df.format(safeAmount)} ₺"
     }
 
     fun formatCompactCurrency(amount: Double): String {
+        if (!amount.isFinite()) return "0 ₺"
         val sign = if (amount < -0.005) "-" else ""
         val magnitude = abs(amount)
         return when {
-            magnitude >= 1_000_000 -> "$sign${String.format(trLocale, "%.1fM ₺", magnitude / 1_000_000.0)}"
-            magnitude >= 10_000 -> "$sign${String.format(trLocale, "%.0fB ₺", magnitude / 1_000.0)}"
-            magnitude >= 1_000 -> "$sign${String.format(trLocale, "%.1fB ₺", magnitude / 1_000.0)}"
-            else -> "$sign${magnitude.toLong()} ₺"
+            magnitude >= 999_500.0 -> "$sign${String.format(trLocale, "%.1fM ₺", magnitude / 1_000_000.0)}"
+            magnitude >= 9_950.0 -> "$sign${String.format(trLocale, "%.0fB ₺", magnitude / 1_000.0)}"
+            magnitude >= 999.5 -> "$sign${String.format(trLocale, "%.1fB ₺", magnitude / 1_000.0)}"
+            else -> "$sign${magnitude.roundToLong()} ₺"
         }
     }
 

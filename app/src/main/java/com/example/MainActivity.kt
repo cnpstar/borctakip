@@ -19,7 +19,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +56,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Fingerprint
@@ -98,8 +110,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -116,6 +133,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.BackupPayload
 import com.example.data.DateUtils
 import com.example.data.StockPortfolioCalculator
+import com.example.data.model.AppIconStyle
 import com.example.data.model.AppThemeMode
 import com.example.data.model.BiometricRelockTimeout
 import com.example.data.model.DebtCategory
@@ -138,23 +156,34 @@ import com.example.security.BiometricAuthHelper
 import com.example.security.BiometricLockController
 import com.example.security.EncryptedBackupManager
 import com.example.security.VaultValidator
+import com.example.ui.AppIconManager
+import com.example.ui.AppIconPreview
+import com.example.ui.MonthlyReportData
 import com.example.ui.VadePlanUiState
 import com.example.ui.VadePlanViewModel
 import com.example.ui.components.BackupRestoreConfirmDialog
 import com.example.ui.components.EncryptedExportPasswordDialog
 import com.example.ui.components.EncryptedImportPasswordDialog
 import com.example.ui.components.EnterStatementAmountDialog
+import com.example.ui.components.FinancialFeedbackEvent
+import com.example.ui.components.FinancialFeedbackOverlay
 import com.example.ui.components.GeminiSetupGuideDialog
 import com.example.ui.components.LocalDisplayFormat
+import com.example.ui.components.LocalMotionPrefs
 import com.example.ui.components.LocalPrivacyMode
 import com.example.ui.components.PanicWipeConfirmDialog
 import com.example.ui.components.VadeDisplayFormat
+import com.example.ui.components.VadeMotionPrefs
+import com.example.ui.components.vadeOverlayTransition
+import com.example.ui.components.vadeTabTransition
+import com.example.ui.components.vadeTapScale
 import com.example.ui.screens.AssetsSubTab
 import com.example.ui.screens.DebtDetailScreen
 import com.example.ui.screens.DebtsScreen
 import com.example.ui.screens.FinanceSegment
 import com.example.ui.screens.GoalsSimulatorScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.OnboardingOverlay
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.ScheduleScreen
 import com.example.ui.screens.StockDetailScreen
@@ -172,7 +201,9 @@ import com.example.ui.sheets.AddPersonalLedgerSheet
 import com.example.ui.sheets.AddSavingsAssetSheet
 import com.example.ui.sheets.AddSavingsGoalSheet
 import com.example.ui.sheets.EditDebtSheet
+import com.example.ui.sheets.FinancialLabSheet
 import com.example.ui.sheets.ManualStockPriceDialog
+import com.example.ui.sheets.SmartQuickAddSheet
 import com.example.ui.sheets.StockSymbolSearchSheet
 import com.example.ui.theme.LocalVadeColors
 import com.example.ui.theme.VadePlanTheme
@@ -186,6 +217,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 private const val MAX_BACKUP_IMPORT_BYTES = 10L * 1024L * 1024L
+private const val SUPPORT_EMAIL_ADDRESS = "akdoganalihan@gmail.com"
+
+private enum class AppOverlay {
+    SETTINGS,
+    VAULT,
+    STOCK_DETAIL,
+    DEBT_DETAIL,
+    MAIN,
+}
 
 enum class VadeTab(
     val routeId: String,
@@ -268,12 +308,26 @@ fun VadePlanApp(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val biometricAvailable = remember(context) { BiometricAuthHelper.canAuthenticate(context) }
-    val lockController = remember { BiometricLockController() }
+    val lockController = viewModel.lockController
     var isUnlocked by rememberSaveable { mutableStateOf(false) }
     var biometricError by remember { mutableStateOf<String?>(null) }
     var cooldownSecondsLeft by remember { mutableIntStateOf(0) }
     var isAppInBackground by remember { mutableStateOf(false) }
     val bypassNextLockOnce = remember { AtomicBoolean(false) }
+    var activeFeedbackEvent by remember { mutableStateOf<FinancialFeedbackEvent?>(null) }
+
+    LaunchedEffect(viewModel) {
+        viewModel.feedbackEvents.collect { evt ->
+            activeFeedbackEvent = evt
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val remMs = lockController.remainingCooldownMillis(SystemClock.elapsedRealtime())
+        if (remMs > 0L) {
+            cooldownSecondsLeft = ((remMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+        }
+    }
 
     var appliedStartupDestination by rememberSaveable { mutableStateOf(false) }
     var currentTab by rememberSaveable { mutableStateOf(VadeTab.HOME) }
@@ -331,6 +385,10 @@ fun VadePlanApp(
 
     var showGeminiGuideDialog by rememberSaveable { mutableStateOf(false) }
     var showPaydayDialog by rememberSaveable { mutableStateOf(false) }
+    var showSmartQuickAddSheet by rememberSaveable { mutableStateOf(false) }
+    var showFinancialLabSheet by rememberSaveable { mutableStateOf(false) }
+    var forceReplayOnboarding by rememberSaveable { mutableStateOf(false) }
+    var pendingPdfReport by remember { mutableStateOf<MonthlyReportData?>(null) }
 
     // Encrypted backup & Panic Wipe dialog states
     var showEncryptedExportDialog by remember { mutableStateOf(false) }
@@ -626,6 +684,69 @@ fun VadePlanApp(
         }
     }
 
+    val exportPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf"),
+    ) { uri ->
+        val targetReport = pendingPdfReport
+        pendingPdfReport = null
+        if (uri != null && targetReport != null) {
+            scope.launch {
+                val result = runCatching {
+                    withContext(Dispatchers.IO) {
+                        val bytes = viewModel.generateMonthlyPdfBytes(targetReport)
+                        context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                            out.write(bytes)
+                        } ?: error("Dosya açılamadı.")
+                    }
+                }
+                snackbarHostState.showSnackbar(
+                    if (result.isSuccess) "Aylık PDF karne başarıyla kaydedildi!"
+                    else result.exceptionOrNull()?.message ?: "PDF karne oluşturulurken hata oluştu."
+                )
+            }
+        }
+    }
+
+    val pickCustomIconLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    AppIconManager.saveCustomIconFromUri(context, uri)
+                }
+                res.fold(
+                    onSuccess = { savedPath ->
+                        viewModel.setCustomAppIconPath(savedPath)
+                        viewModel.setAppIconStyle(AppIconStyle.CUSTOM_GALLERY)
+                        snackbarHostState.showSnackbar(
+                            "Özel ikon kaydedildi! Ana ekranda görmek için \"Kısayol Ekle\" butonunu kullanabilirsiniz."
+                        )
+                    },
+                    onFailure = { err ->
+                        snackbarHostState.showSnackbar(
+                            err.message ?: "Görsel ikon olarak kaydedilemedi."
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    val effectiveAppName = uiState.personalization.effectiveAppName
+    LaunchedEffect(
+        effectiveAppName,
+        uiState.personalization.appIconStyle,
+        uiState.personalization.customAppIconPath,
+    ) {
+        AppIconManager.updateTaskDescription(
+            activity = activity,
+            appName = effectiveAppName,
+            style = uiState.personalization.appIconStyle,
+            customIconPath = uiState.personalization.customAppIconPath,
+        )
+    }
+
     val requestNotifications: () -> Unit = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             bypassNextLockOnce.set(true)
@@ -646,6 +767,7 @@ fun VadePlanApp(
 
     if (mustLock) {
         BiometricLockOverlay(
+            appName = effectiveAppName,
             errorMessage = biometricError,
             cooldownSeconds = cooldownSecondsLeft,
             onAuthenticate = {
@@ -682,6 +804,51 @@ fun VadePlanApp(
         return
     }
 
+    val isBrandNewEmptyUser = uiState.debts.isEmpty() &&
+        uiState.incomes.isEmpty() &&
+        uiState.savingsAssets.isEmpty() &&
+        uiState.stockTransactions.isEmpty()
+    val shouldShowOnboarding = forceReplayOnboarding ||
+        (!uiState.extendedPreferences.onboardingCompleted && isBrandNewEmptyUser && !showSettingsHub)
+
+    if (shouldShowOnboarding) {
+        OnboardingOverlay(
+            selectedThemeMode = uiState.extendedPreferences.themeMode,
+            selectedPalette = uiState.personalization.accentPalette,
+            selectedPayday = uiState.extendedPreferences.customPaydayOfMonth,
+            onSelectThemeMode = viewModel::setThemeMode,
+            onSelectPalette = viewModel::setAccentPalette,
+            onSelectPayday = { day ->
+                viewModel.setCustomPaydayOfMonth(day)
+                viewModel.setBillingCycleMode(com.example.data.model.BillingCycleMode.PAYDAY_CYCLE)
+            },
+            onStartClean = {
+                forceReplayOnboarding = false
+                viewModel.completeOnboarding()
+            },
+            onStartWithDemo = {
+                forceReplayOnboarding = false
+                viewModel.loadDemoPortfolio {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Örnek portföy yüklendi! İstediğiniz zaman temizleyebilirsiniz.")
+                    }
+                }
+            },
+        )
+        return
+    }
+
+    val motionPrefs = remember(
+        uiState.personalization.animationsEnabled,
+        uiState.personalization.hapticsEnabled,
+    ) {
+        VadeMotionPrefs(
+            animationsEnabled = uiState.personalization.animationsEnabled,
+            hapticsEnabled = uiState.personalization.hapticsEnabled,
+        )
+    }
+    val haptic = LocalHapticFeedback.current
+
     CompositionLocalProvider(
         LocalPrivacyMode provides uiState.securityPreferences.privacyModeEnabled,
         LocalDisplayFormat provides VadeDisplayFormat(
@@ -690,41 +857,44 @@ fun VadePlanApp(
             showDecimals = uiState.personalization.showDecimals,
             secondaryCurrency = uiState.personalization.secondaryCurrency,
         ),
+        LocalMotionPrefs provides motionPrefs,
     ) {
-        val selectedDebt = selectedDebtId?.let { id ->
-            uiState.debts.firstOrNull { it.debt.id == id }
+        val selectedDebt = remember(selectedDebtId, uiState.debts) {
+            selectedDebtId?.let { id -> uiState.debts.firstOrNull { it.debt.id == id } }
         }
-        val editingDebtTarget = editingDebtId?.let { id ->
-            uiState.debts.firstOrNull { it.debt.id == id }
+        val editingDebtTarget = remember(editingDebtId, uiState.debts) {
+            editingDebtId?.let { id -> uiState.debts.firstOrNull { it.debt.id == id } }
         }
-        val pendingStatementTarget = pendingStatementInstallmentId?.let { instId ->
-            uiState.debts.asSequence()
-                .flatMap { dwi -> dwi.installments.asSequence().map { InstallmentWithDebt(it, dwi.debt) } }
-                .firstOrNull { it.installment.id == instId }
+        val pendingStatementTarget = remember(pendingStatementInstallmentId, uiState.debts) {
+            pendingStatementInstallmentId?.let { instId ->
+                uiState.debts.asSequence()
+                    .flatMap { dwi -> dwi.installments.asSequence().map { InstallmentWithDebt(it, dwi.debt) } }
+                    .firstOrNull { it.installment.id == instId }
+            }
         }
-        val editingIncome = editingIncomeId?.let { id ->
-            uiState.incomes.firstOrNull { it.id == id }
+        val editingIncome = remember(editingIncomeId, uiState.incomes) {
+            editingIncomeId?.let { id -> uiState.incomes.firstOrNull { it.id == id } }
         }
-        val editingAsset = editingAssetId?.let { id ->
-            uiState.savingsAssets.firstOrNull { it.id == id }
+        val editingAsset = remember(editingAssetId, uiState.savingsAssets) {
+            editingAssetId?.let { id -> uiState.savingsAssets.firstOrNull { it.id == id } }
         }
-        val editingLedger = editingLedgerId?.let { id ->
-            uiState.personalLedger.firstOrNull { it.id == id }
+        val editingLedger = remember(editingLedgerId, uiState.personalLedger) {
+            editingLedgerId?.let { id -> uiState.personalLedger.firstOrNull { it.id == id } }
         }
-        val editingAnnualExpense = editingAnnualExpenseId?.let { id ->
-            uiState.annualExpenses.firstOrNull { it.id == id }
+        val editingAnnualExpense = remember(editingAnnualExpenseId, uiState.annualExpenses) {
+            editingAnnualExpenseId?.let { id -> uiState.annualExpenses.firstOrNull { it.id == id } }
         }
-        val editingGoal = editingGoalId?.let { id ->
-            uiState.savingsGoals.firstOrNull { it.id == id }
+        val editingGoal = remember(editingGoalId, uiState.savingsGoals) {
+            editingGoalId?.let { id -> uiState.savingsGoals.firstOrNull { it.id == id } }
         }
-        val editingVaultItem = editingVaultItemId?.let { id ->
-            uiState.vaultItems.firstOrNull { it.id == id }
+        val editingVaultItem = remember(editingVaultItemId, uiState.vaultItems) {
+            editingVaultItemId?.let { id -> uiState.vaultItems.firstOrNull { it.id == id } }
         }
-        val editingPortfolio = editingPortfolioId?.let { id ->
-            uiState.stockPortfolios.firstOrNull { it.id == id }
+        val editingPortfolio = remember(editingPortfolioId, uiState.stockPortfolios) {
+            editingPortfolioId?.let { id -> uiState.stockPortfolios.firstOrNull { it.id == id } }
         }
-        val editingStockTx = editingStockTxId?.let { id ->
-            uiState.stockTransactions.firstOrNull { it.id == id }
+        val editingStockTx = remember(editingStockTxId, uiState.stockTransactions) {
+            editingStockTxId?.let { id -> uiState.stockTransactions.firstOrNull { it.id == id } }
         }
         val selectedStockHolding = remember(
             selectedStockSymbol,
@@ -775,6 +945,7 @@ fun VadePlanApp(
 
         BackHandler(enabled = !showSettingsHub && !showVaultHub && selectedStockHolding != null) {
             selectedStockSymbol = null
+            selectedStockDetailPortfolioId = null
         }
         BackHandler(enabled = !showSettingsHub && !showVaultHub && selectedStockHolding == null && selectedDebt != null) {
             selectedDebtId = null
@@ -783,8 +954,22 @@ fun VadePlanApp(
             currentTab = VadeTab.HOME
         }
 
+        val activeOverlay = when {
+            showSettingsHub -> AppOverlay.SETTINGS
+            showVaultHub -> AppOverlay.VAULT
+            selectedStockHolding != null -> AppOverlay.STOCK_DETAIL
+            selectedDebt != null -> AppOverlay.DEBT_DETAIL
+            else -> AppOverlay.MAIN
+        }
+
         Box(modifier = Modifier.fillMaxSize()) {
-        if (showSettingsHub) {
+        AnimatedContent(
+            targetState = activeOverlay,
+            transitionSpec = { vadeOverlayTransition(motionPrefs.animationsEnabled) },
+            label = "app_overlay_transition",
+        ) { overlay ->
+        when (overlay) {
+        AppOverlay.SETTINGS -> {
             SettingsHubScreen(
                 uiState = uiState,
                 biometricAvailable = biometricAvailable,
@@ -861,18 +1046,21 @@ fun VadePlanApp(
                         if (!sent) requestNotifications()
                     },
                     onToggleBiometricLock = { enabled ->
-                        if (enabled && biometricAvailable) {
+                        if (biometricAvailable) {
                             bypassNextLockOnce.set(true)
                             BiometricAuthHelper.authenticate(
                                 activity = activity,
-                                title = "Uygulama Kilidini Etkinleştir",
-                                subtitle = "Kilidi açmak için kimliğinizi doğrulayın",
+                                title = if (enabled) "Uygulama Kilidini Etkinleştir" else "Uygulama Kilidini Kapat",
+                                subtitle = if (enabled) "Kilidi açmak için kimliğinizi doğrulayın" else "Kilidi kapatmak için kimliğinizi doğrulayın",
                                 onSuccess = {
                                     lockController.recordAuthSuccess()
                                     isUnlocked = true
-                                    viewModel.setBiometricLockEnabled(true)
+                                    viewModel.setBiometricLockEnabled(enabled)
                                     scope.launch {
-                                        snackbarHostState.showSnackbar("Biyometrik kilit etkinleştirildi.")
+                                        snackbarHostState.showSnackbar(
+                                            if (enabled) "Biyometrik kilit etkinleştirildi."
+                                            else "Uygulama kilidi kapatıldı."
+                                        )
                                     }
                                 },
                                 onError = { msg ->
@@ -881,7 +1069,7 @@ fun VadePlanApp(
                                     }
                                 },
                             )
-                        } else {
+                        } else if (!enabled) {
                             viewModel.setBiometricLockEnabled(false)
                             scope.launch {
                                 snackbarHostState.showSnackbar("Uygulama kilidi kapatıldı.")
@@ -933,13 +1121,126 @@ fun VadePlanApp(
                         bypassNextLockOnce.set(true)
                         exportCsvLauncher.launch("vadeplan_odemeler_$stamp.csv")
                     },
+                    onSendContactEmail = { subject, body ->
+                        val encodedSubject = Uri.encode(subject)
+                        val encodedBody = Uri.encode(body)
+                        val mailtoUri = Uri.parse(
+                            "mailto:$SUPPORT_EMAIL_ADDRESS?subject=$encodedSubject&body=$encodedBody"
+                        )
+                        val sendToIntent = Intent(Intent.ACTION_SENDTO, mailtoUri).apply {
+                            putExtra(Intent.EXTRA_EMAIL, arrayOf(SUPPORT_EMAIL_ADDRESS))
+                            putExtra(Intent.EXTRA_SUBJECT, subject)
+                            putExtra(Intent.EXTRA_TEXT, body)
+                        }
+                        val launched = runCatching {
+                            bypassNextLockOnce.set(true)
+                            context.startActivity(Intent.createChooser(sendToIntent, "E-posta Uygulaması Seç"))
+                        }.isSuccess
+                        if (!launched) {
+                            val fallbackIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "message/rfc822"
+                                putExtra(Intent.EXTRA_EMAIL, arrayOf(SUPPORT_EMAIL_ADDRESS))
+                                putExtra(Intent.EXTRA_SUBJECT, subject)
+                                putExtra(Intent.EXTRA_TEXT, body)
+                            }
+                            val fallbackLaunched = runCatching {
+                                bypassNextLockOnce.set(true)
+                                context.startActivity(Intent.createChooser(fallbackIntent, "E-posta Gönder"))
+                            }.isSuccess
+                            if (!fallbackLaunched) {
+                                bypassNextLockOnce.set(false)
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                val combined = "Alıcı: $SUPPORT_EMAIL_ADDRESS\nKonu: $subject\n\n$body"
+                                clipboard?.setPrimaryClip(ClipData.newPlainText("VadePlan Destek Mesajı", combined))
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        "E-posta uygulaması bulunamadı. Mesajınız ve $SUPPORT_EMAIL_ADDRESS panoya kopyalandı."
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    onToggleAnimations = viewModel::setAnimationsEnabled,
+                    onToggleHaptics = viewModel::setHapticsEnabled,
+                    onReplayOnboarding = {
+                        showSettingsHub = false
+                        settingsInitialSection = null
+                        forceReplayOnboarding = true
+                    },
+                    onToggleDemoPortfolio = { enable ->
+                        if (enable) {
+                            viewModel.loadDemoPortfolio {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Örnek (demo) portföy yüklendi.")
+                                }
+                            }
+                        } else {
+                            viewModel.clearDemoPortfolio {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Demo veriler temizlendi, gerçek verileriniz için hazırsınız.")
+                                }
+                            }
+                        }
+                    },
+                    onSelectAppIconStyle = { style ->
+                        viewModel.setAppIconStyle(style)
+                        AppIconManager.applyLauncherIconStyle(context, style)
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                "Uygulama ikonu \"${style.titleTr}\" olarak ayarlandı. Ana ekran simgesinin yenilenmesi birkaç saniye sürebilir."
+                            )
+                        }
+                    },
+                    onPickCustomAppIcon = {
+                        bypassNextLockOnce.set(true)
+                        pickCustomIconLauncher.launch("image/*")
+                    },
+                    onClearCustomAppIcon = {
+                        AppIconManager.clearCustomIconFile(context)
+                        viewModel.setCustomAppIconPath("")
+                        viewModel.setAppIconStyle(AppIconStyle.DEFAULT)
+                        AppIconManager.applyLauncherIconStyle(context, AppIconStyle.DEFAULT)
+                        scope.launch {
+                            snackbarHostState.showSnackbar("Özel ikon kaldırıldı, klasik ikona dönüldü.")
+                        }
+                    },
+                    onUpdateCustomAppName = { name ->
+                        viewModel.setCustomAppName(name)
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                if (name.isBlank()) "Uygulama adı varsayılana döndürüldü."
+                                else "Uygulama adı \"$name\" olarak güncellendi!"
+                            )
+                        }
+                    },
+                    onPinCustomAppShortcut = {
+                        val res = AppIconManager.pinCustomHomeShortcut(
+                            context = context,
+                            appName = effectiveAppName,
+                            style = uiState.personalization.appIconStyle,
+                            customIconPath = uiState.personalization.customAppIconPath,
+                        )
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                res.fold(
+                                    onSuccess = {
+                                        "Ana ekrana \"$effectiveAppName\" kısayolu ekleme isteği gönderildi!"
+                                    },
+                                    onFailure = { err ->
+                                        err.message ?: "Özel kısayol eklenemedi."
+                                    },
+                                )
+                            )
+                        }
+                    },
                 ),
                 onClose = {
                     showSettingsHub = false
                     settingsInitialSection = null
                 },
             )
-        } else if (showVaultHub) {
+        }
+        AppOverlay.VAULT -> {
             VaultHubScreen(
                 uiState = uiState,
                 snackbarHostState = snackbarHostState,
@@ -967,24 +1268,27 @@ fun VadePlanApp(
                 },
                 onBack = { showVaultHub = false },
             )
-        } else if (selectedStockHolding != null) {
+        }
+        AppOverlay.STOCK_DETAIL -> {
+            val stockHolding = selectedStockHolding
+            if (stockHolding != null) {
             val detailPortfolioName = selectedStockDetailPortfolioId?.let { pid ->
                 uiState.stockPortfolios.firstOrNull { it.id == pid }?.name
             } ?: "Tüm Portföyler"
             StockDetailScreen(
-                holding = selectedStockHolding,
+                holding = stockHolding,
                 portfolioName = detailPortfolioName,
                 isRefreshing = uiState.isRefreshingStockQuotes,
                 snackbarHostState = snackbarHostState,
                 onRefreshPrice = {
                     viewModel.refreshSingleStockQuote(
-                        symbol = selectedStockHolding.symbol,
+                        symbol = stockHolding.symbol,
                         overwriteManualOverride = false,
                     ) { ok ->
                         scope.launch {
                             snackbarHostState.showSnackbar(
-                                if (ok) "${selectedStockHolding.displayCode} fiyatı güncellendi."
-                                else "${selectedStockHolding.displayCode} canlı fiyatı alınamadı."
+                                if (ok) "${stockHolding.displayCode} fiyatı güncellendi."
+                                else "${stockHolding.displayCode} canlı fiyatı alınamadı."
                             )
                         }
                     }
@@ -995,11 +1299,11 @@ fun VadePlanApp(
                 onQuickAction = { actionType ->
                     editingStockTxId = null
                     pendingStockTxInitialTypeName = actionType.name
-                    pendingStockTargetSymbol = selectedStockHolding.symbol
-                    pendingStockTargetDisplay = selectedStockHolding.displayCode
-                    pendingStockTargetName = selectedStockHolding.companyName
-                    pendingStockTargetMarketName = selectedStockHolding.market.name
-                    pendingStockTargetCurrencyName = selectedStockHolding.currency.name
+                    pendingStockTargetSymbol = stockHolding.symbol
+                    pendingStockTargetDisplay = stockHolding.displayCode
+                    pendingStockTargetName = stockHolding.companyName
+                    pendingStockTargetMarketName = stockHolding.market.name
+                    pendingStockTargetCurrencyName = stockHolding.currency.name
                     showAddEditStockTxSheet = true
                 },
                 onEditTransaction = { tx ->
@@ -1017,22 +1321,26 @@ fun VadePlanApp(
                     selectedStockDetailPortfolioId = null
                 },
             )
-        } else if (selectedDebt != null) {
+            }
+        }
+        AppOverlay.DEBT_DETAIL -> {
+            val activeDebtDetail = selectedDebt
+            if (activeDebtDetail != null) {
             DebtDetailScreen(
-                debtWithInstallments = selectedDebt,
+                debtWithInstallments = activeDebtDetail,
                 exchangeRateState = uiState.exchangeRateState,
-                linkedVaultItems = uiState.vaultItemsByDebtId[selectedDebt.debt.id].orEmpty(),
+                linkedVaultItems = uiState.vaultItemsByDebtId[activeDebtDetail.debt.id].orEmpty(),
                 showVaultModule = modules.showVault,
                 onCopyVaultItem = copyVaultItem,
                 onLinkNewVaultItem = {
                     editingVaultItemId = null
                     vaultInitialCategoryName = VaultCategory.IBAN_BANK.name
-                    vaultPrelinkDebtId = selectedDebt.debt.id
+                    vaultPrelinkDebtId = activeDebtDetail.debt.id
                     vaultPrelinkAnnualId = null
                     showAddVaultSheet = true
                 },
                 onBack = { selectedDebtId = null },
-                onEditDebt = { editingDebtId = selectedDebt.debt.id },
+                onEditDebt = { editingDebtId = activeDebtDetail.debt.id },
                 onToggleInstallmentPaid = { instId, markPaid ->
                     viewModel.toggleInstallmentPaid(instId, markPaid) { outcome ->
                         scope.launch {
@@ -1124,7 +1432,9 @@ fun VadePlanApp(
                 },
                 snackbarHostState = snackbarHostState,
             )
-        } else {
+            }
+        }
+        AppOverlay.MAIN -> {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useNavRail = maxWidth >= 600.dp
 
@@ -1136,13 +1446,32 @@ fun VadePlanApp(
                         ) {
                             VadeTab.entries.forEach { tab ->
                                 val selected = currentTab == tab
+                                val interactionSource = remember { MutableInteractionSource() }
+                                val iconScale by animateFloatAsState(
+                                    targetValue = if (selected && motionPrefs.animationsEnabled) 1.15f else 1f,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMediumLow,
+                                    ),
+                                    label = "rail_icon_scale_${tab.routeId}",
+                                )
                                 NavigationRailItem(
                                     selected = selected,
-                                    onClick = { currentTab = tab },
+                                    onClick = {
+                                        if (motionPrefs.hapticsEnabled) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        currentTab = tab
+                                    },
+                                    interactionSource = interactionSource,
                                     icon = {
                                         Icon(
                                             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
                                             contentDescription = stringResource(tab.labelRes),
+                                            modifier = Modifier.graphicsLayer {
+                                                scaleX = iconScale
+                                                scaleY = iconScale
+                                            },
                                         )
                                     },
                                     label = {
@@ -1152,7 +1481,9 @@ fun VadePlanApp(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     },
-                                    modifier = Modifier.testTag("nav_rail_${tab.routeId}"),
+                                    modifier = Modifier
+                                        .vadeTapScale(interactionSource, pressedScale = 0.90f)
+                                        .testTag("nav_rail_${tab.routeId}"),
                                 )
                             }
                         }
@@ -1167,30 +1498,66 @@ fun VadePlanApp(
                             val privacyOn = uiState.securityPreferences.privacyModeEnabled
                             TopAppBar(
                                 title = {
-                                    Column {
-                                        Text(
-                                            text = when (currentTab) {
-                                                VadeTab.HOME -> stringResource(R.string.app_name)
-                                                VadeTab.DEBTS -> stringResource(R.string.nav_debts)
-                                                VadeTab.SCHEDULE -> "Ödeme Takvimi"
-                                                VadeTab.GOALS -> "Hedefler & Simülatör"
-                                                VadeTab.REPORTS -> "Aylık Raporlar"
-                                            },
-                                            style = MaterialTheme.typography.headlineSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                    val homeCustomBmp = remember(
+                                        uiState.personalization.appIconStyle,
+                                        uiState.personalization.customAppIconPath,
+                                    ) {
+                                        if (uiState.personalization.appIconStyle == AppIconStyle.CUSTOM_GALLERY) {
+                                            AppIconManager.loadCustomIconBitmap(uiState.personalization.customAppIconPath)
+                                                ?.asImageBitmap()
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
                                         if (currentTab == VadeTab.HOME) {
-                                            Text(
-                                                text = stringResource(R.string.home_subtitle),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            AppIconPreview(
+                                                style = uiState.personalization.appIconStyle,
+                                                customBitmap = homeCustomBmp,
+                                                contentDescription = effectiveAppName,
+                                                modifier = Modifier
+                                                    .size(30.dp)
+                                                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(9.dp)),
                                             )
+                                        }
+                                        Column {
+                                            Text(
+                                                text = when (currentTab) {
+                                                    VadeTab.HOME -> effectiveAppName
+                                                    VadeTab.DEBTS -> stringResource(R.string.nav_debts)
+                                                    VadeTab.SCHEDULE -> "Ödeme Takvimi"
+                                                    VadeTab.GOALS -> "Hedefler & Simülatör"
+                                                    VadeTab.REPORTS -> "Aylık Raporlar"
+                                                },
+                                                style = MaterialTheme.typography.headlineSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (currentTab == VadeTab.HOME) {
+                                                Text(
+                                                    text = stringResource(R.string.home_subtitle),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
                                         }
                                     }
                                 },
                                 actions = {
+                                    IconButton(
+                                        onClick = { showSmartQuickAddSheet = true },
+                                        modifier = Modifier.testTag("topbar_smart_quick_add_btn"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Bolt,
+                                            contentDescription = "Hızlı Yaz (Akıllı Ekleme)",
+                                            tint = MaterialTheme.colorScheme.tertiary,
+                                        )
+                                    }
                                     if (modules.showVault) {
                                         IconButton(
                                             onClick = { showVaultHub = true },
@@ -1253,13 +1620,32 @@ fun VadePlanApp(
                                 ) {
                                     VadeTab.entries.forEach { tab ->
                                         val selected = currentTab == tab
+                                        val interactionSource = remember { MutableInteractionSource() }
+                                        val iconScale by animateFloatAsState(
+                                            targetValue = if (selected && motionPrefs.animationsEnabled) 1.16f else 1f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMediumLow,
+                                            ),
+                                            label = "nav_icon_scale_${tab.routeId}",
+                                        )
                                         NavigationBarItem(
                                             selected = selected,
-                                            onClick = { currentTab = tab },
+                                            onClick = {
+                                                if (motionPrefs.hapticsEnabled) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                                currentTab = tab
+                                            },
+                                            interactionSource = interactionSource,
                                             icon = {
                                                 Icon(
                                                     imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
                                                     contentDescription = stringResource(tab.labelRes),
+                                                    modifier = Modifier.graphicsLayer {
+                                                        scaleX = iconScale
+                                                        scaleY = iconScale
+                                                    },
                                                 )
                                             },
                                             label = {
@@ -1269,7 +1655,9 @@ fun VadePlanApp(
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
                                             },
-                                            modifier = Modifier.testTag("nav_bar_${tab.routeId}"),
+                                            modifier = Modifier
+                                                .vadeTapScale(interactionSource, pressedScale = 0.90f)
+                                                .testTag("nav_bar_${tab.routeId}"),
                                         )
                                     }
                                 }
@@ -1283,8 +1671,44 @@ fun VadePlanApp(
                                 val isAssetMode = currentTab == VadeTab.DEBTS && financeSegment == FinanceSegment.ASSETS
                                 val isStockMode = isAssetMode && modules.showStockPortfolios && assetsSubTab == AssetsSubTab.STOCKS
                                 val isPeopleMode = currentTab == VadeTab.DEBTS && financeSegment == FinanceSegment.PEOPLE
+                                val fabInteractionSource = remember { MutableInteractionSource() }
+                                val targetFabContainer = when {
+                                    isStockMode -> MaterialTheme.colorScheme.primary
+                                    isAssetMode -> vade.dueSoon
+                                    isPeopleMode -> vade.catCreditCard
+                                    isGoalMode || isIncomeMode -> MaterialTheme.colorScheme.secondary
+                                    else -> MaterialTheme.colorScheme.primary
+                                }
+                                val targetFabContent = when {
+                                    isStockMode -> MaterialTheme.colorScheme.onPrimary
+                                    isAssetMode -> MaterialTheme.colorScheme.onTertiary
+                                    isPeopleMode -> androidx.compose.ui.graphics.Color.White
+                                    isGoalMode || isIncomeMode -> MaterialTheme.colorScheme.onSecondary
+                                    else -> MaterialTheme.colorScheme.onPrimary
+                                }
+                                val fabContainerColor by animateColorAsState(
+                                    targetValue = targetFabContainer,
+                                    animationSpec = tween(if (motionPrefs.animationsEnabled) 240 else 0),
+                                    label = "fab_container_color",
+                                )
+                                val fabContentColor by animateColorAsState(
+                                    targetValue = targetFabContent,
+                                    animationSpec = tween(if (motionPrefs.animationsEnabled) 240 else 0),
+                                    label = "fab_content_color",
+                                )
+                                val fabLabel = when {
+                                    isGoalMode -> "Hedef Ekle"
+                                    isIncomeMode -> stringResource(R.string.action_add_income)
+                                    isStockMode -> "Hisse Ekle"
+                                    isAssetMode -> stringResource(R.string.action_add_asset)
+                                    isPeopleMode -> "Kişi Ekle"
+                                    else -> stringResource(R.string.action_add_debt)
+                                }
                                 ExtendedFloatingActionButton(
                                     onClick = {
+                                        if (motionPrefs.hapticsEnabled) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
                                         when {
                                             isGoalMode -> {
                                                 editingGoalId = null
@@ -1321,6 +1745,7 @@ fun VadePlanApp(
                                             }
                                         }
                                     },
+                                    interactionSource = fabInteractionSource,
                                     icon = {
                                         Icon(
                                             imageVector = Icons.Filled.Add,
@@ -1328,41 +1753,34 @@ fun VadePlanApp(
                                         )
                                     },
                                     text = {
-                                        Text(
-                                            when {
-                                                isGoalMode -> "Hedef Ekle"
-                                                isIncomeMode -> stringResource(R.string.action_add_income)
-                                                isStockMode -> "Hisse Ekle"
-                                                isAssetMode -> stringResource(R.string.action_add_asset)
-                                                isPeopleMode -> "Kişi Ekle"
-                                                else -> stringResource(R.string.action_add_debt)
-                                            }
-                                        )
-                                    },
-                                    containerColor = when {
-                                        isStockMode -> MaterialTheme.colorScheme.primary
-                                        isAssetMode -> vade.dueSoon
-                                        isPeopleMode -> vade.catCreditCard
-                                        isGoalMode || isIncomeMode -> MaterialTheme.colorScheme.secondary
-                                        else -> MaterialTheme.colorScheme.primary
-                                    },
-                                    contentColor = when {
-                                        isStockMode -> MaterialTheme.colorScheme.onPrimary
-                                        isAssetMode -> MaterialTheme.colorScheme.onTertiary
-                                        isPeopleMode -> androidx.compose.ui.graphics.Color.White
-                                        isGoalMode || isIncomeMode -> MaterialTheme.colorScheme.onSecondary
-                                        else -> MaterialTheme.colorScheme.onPrimary
-                                    },
-                                    modifier = Modifier.testTag(
-                                        when {
-                                            isGoalMode -> "fab_add_goal"
-                                            isIncomeMode -> "fab_add_income"
-                                            isStockMode -> "fab_add_stock"
-                                            isAssetMode -> "fab_add_asset"
-                                            isPeopleMode -> "fab_add_ledger"
-                                            else -> "fab_add_debt"
+                                        AnimatedContent(
+                                            targetState = fabLabel,
+                                            transitionSpec = {
+                                                if (motionPrefs.animationsEnabled) {
+                                                    fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+                                                } else {
+                                                    fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                                                }
+                                            },
+                                            label = "fab_label_transition",
+                                        ) { labelText ->
+                                            Text(labelText)
                                         }
-                                    ),
+                                    },
+                                    containerColor = fabContainerColor,
+                                    contentColor = fabContentColor,
+                                    modifier = Modifier
+                                        .vadeTapScale(fabInteractionSource, pressedScale = 0.92f)
+                                        .testTag(
+                                            when {
+                                                isGoalMode -> "fab_add_goal"
+                                                isIncomeMode -> "fab_add_income"
+                                                isStockMode -> "fab_add_stock"
+                                                isAssetMode -> "fab_add_asset"
+                                                isPeopleMode -> "fab_add_ledger"
+                                                else -> "fab_add_debt"
+                                            }
+                                        ),
                                 )
                             }
                         },
@@ -1378,7 +1796,18 @@ fun VadePlanApp(
                                     .fillMaxSize()
                                     .widthIn(max = 680.dp),
                             ) {
-                                when (currentTab) {
+                                AnimatedContent(
+                                    targetState = currentTab,
+                                    transitionSpec = {
+                                        vadeTabTransition(
+                                            targetIndex = targetState.ordinal,
+                                            initialIndex = initialState.ordinal,
+                                            animationsEnabled = motionPrefs.animationsEnabled,
+                                        )
+                                    },
+                                    label = "main_tab_transition",
+                                ) { tab ->
+                                when (tab) {
                                     VadeTab.HOME -> HomeScreen(
                                         uiState = uiState,
                                         hasNotificationPermission = hasNotificationPermission,
@@ -1394,7 +1823,44 @@ fun VadePlanApp(
                                                         ArchiveTransition.NONE ->
                                                             if (markPaid) "Ödeme tamamlandı!" else "Ödeme geri alındı."
                                                     }
-                                                    snackbarHostState.showSnackbar(msg)
+                                                    val res = snackbarHostState.showSnackbar(
+                                                        message = msg,
+                                                        actionLabel = "Geri Al",
+                                                        duration = SnackbarDuration.Short,
+                                                    )
+                                                    if (res == SnackbarResult.ActionPerformed) {
+                                                        viewModel.toggleInstallmentPaid(id, !markPaid)
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        onSnoozeInstallment = { item ->
+                                            viewModel.snoozeInstallmentByDays(item.installment.id, 1) { prevDue ->
+                                                scope.launch {
+                                                    val res = snackbarHostState.showSnackbar(
+                                                        message = "\"${item.debt.title}\" +1 gün ertelendi.",
+                                                        actionLabel = if (prevDue != null) "Geri Al" else null,
+                                                        duration = SnackbarDuration.Short,
+                                                    )
+                                                    if (res == SnackbarResult.ActionPerformed && prevDue != null) {
+                                                        viewModel.restoreInstallmentDueDate(item.installment.id, prevDue)
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        onOpenSmartQuickAdd = { showSmartQuickAddSheet = true },
+                                        onOpenFinancialLab = { showFinancialLabSheet = true },
+                                        onClearDemoData = {
+                                            viewModel.clearDemoPortfolio {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar("Demo veriler temizlendi!")
+                                                }
+                                            }
+                                        },
+                                        onLoadDemoData = {
+                                            viewModel.loadDemoPortfolio {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar("Örnek portföy yüklendi!")
                                                 }
                                             }
                                         },
@@ -1559,17 +2025,36 @@ fun VadePlanApp(
                                         onToggleSelectedDay = viewModel::toggleScheduleSelectedDay,
                                         onToggleInstallmentPaid = { id, markPaid ->
                                             viewModel.toggleInstallmentPaid(id, markPaid) { outcome ->
-                                                if (outcome.transition == ArchiveTransition.AUTO_ARCHIVED) {
-                                                    scope.launch {
-                                                        snackbarHostState.showSnackbar(
+                                                scope.launch {
+                                                    val msg = when (outcome.transition) {
+                                                        ArchiveTransition.AUTO_ARCHIVED ->
                                                             "\"${outcome.debtTitle}\" tamamlandı ve Kredi Arşivi'ne taşındı!"
-                                                        )
-                                                    }
-                                                } else if (outcome.transition == ArchiveTransition.AUTO_RESTORED) {
-                                                    scope.launch {
-                                                        snackbarHostState.showSnackbar(
+                                                        ArchiveTransition.AUTO_RESTORED ->
                                                             "\"${outcome.debtTitle}\" tekrar aktif borçlara alındı."
-                                                        )
+                                                        ArchiveTransition.NONE ->
+                                                            if (markPaid) "Ödeme tamamlandı!" else "Ödeme geri alındı."
+                                                    }
+                                                    val res = snackbarHostState.showSnackbar(
+                                                        message = msg,
+                                                        actionLabel = "Geri Al",
+                                                        duration = SnackbarDuration.Short,
+                                                    )
+                                                    if (res == SnackbarResult.ActionPerformed) {
+                                                        viewModel.toggleInstallmentPaid(id, !markPaid)
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        onSnoozeInstallment = { item ->
+                                            viewModel.snoozeInstallmentByDays(item.installment.id, 1) { prevDue ->
+                                                scope.launch {
+                                                    val res = snackbarHostState.showSnackbar(
+                                                        message = "\"${item.debt.title}\" +1 gün ertelendi.",
+                                                        actionLabel = if (prevDue != null) "Geri Al" else null,
+                                                        duration = SnackbarDuration.Short,
+                                                    )
+                                                    if (res == SnackbarResult.ActionPerformed && prevDue != null) {
+                                                        viewModel.restoreInstallmentDueDate(item.installment.id, prevDue)
                                                     }
                                                 }
                                             }
@@ -1584,6 +2069,7 @@ fun VadePlanApp(
                                         uiState = uiState,
                                         onSetExtraPayment = viewModel::setSimulatorExtraPayment,
                                         onSetStrategy = viewModel::setSimulatorStrategy,
+                                        onOpenFinancialLab = { showFinancialLabSheet = true },
                                         onAddGoal = {
                                             editingGoalId = null
                                             showAddGoalSheet = true
@@ -1682,7 +2168,14 @@ fun VadePlanApp(
                                         onOpenGeminiGuide = {
                                             showGeminiGuideDialog = true
                                         },
+                                        onExportPdfReport = { report ->
+                                            pendingPdfReport = report
+                                            val fileStamp = "%04d_%02d".format(report.yearMonth.year, report.yearMonth.month)
+                                            bypassNextLockOnce.set(true)
+                                            exportPdfLauncher.launch("VadePlan_Aylik_Karne_$fileStamp.pdf")
+                                        },
                                     )
+                                }
                                 }
                             }
                         }
@@ -1690,11 +2183,44 @@ fun VadePlanApp(
                 }
             }
         }
+        }
+        }
+
+        FinancialFeedbackOverlay(
+            event = activeFeedbackEvent,
+            onFinished = { activeFeedbackEvent = null },
+        )
 
         if (isAppInBackground && shouldSecureScreen) {
-            RecentsPrivacyCurtain()
+            RecentsPrivacyCurtain(appName = effectiveAppName)
         }
         } // end root Box
+
+        if (showSmartQuickAddSheet) {
+            SmartQuickAddSheet(
+                onDismiss = { showSmartQuickAddSheet = false },
+                onInstantSave = { parsed ->
+                    viewModel.applySmartQuickAdd(parsed) { msg ->
+                        showSmartQuickAddSheet = false
+                        scope.launch {
+                            snackbarHostState.showSnackbar(msg)
+                        }
+                    }
+                },
+                onOpenDetailedDebt = { category ->
+                    showSmartQuickAddSheet = false
+                    addSheetInitialCategory = category
+                    showAddDebtSheet = true
+                },
+            )
+        }
+
+        if (showFinancialLabSheet) {
+            FinancialLabSheet(
+                activeDebts = uiState.activeDebts,
+                onDismiss = { showFinancialLabSheet = false },
+            )
+        }
 
         if (showAddDebtSheet) {
             AddDebtSheet(
@@ -2398,9 +2924,20 @@ fun VadePlanApp(
                             transactionDateEpochDay = dateEpoch,
                             notes = notes,
                         ) {
-                            // Optional DRIP auto-reinvestment BUY transaction
+                            // Optional DRIP auto-reinvestment BUY transaction (scoped to the saved portfolioId)
                             if (type == StockTransactionType.DIVIDEND && dripPrice != null && dripPrice > 0.0) {
-                                val effectiveDiv = if (divTotal > 0.0) divTotal else divPerShare * availableSharesForSymbol
+                                val scopedTxsForPortfolio = uiState.stockTransactions.filter { tx ->
+                                    tx.symbol.equals(targetStock.symbol, ignoreCase = true) &&
+                                        tx.portfolioId == portfolioId
+                                }
+                                val sharesInSelectedPortfolio = if (scopedTxsForPortfolio.isEmpty()) 0.0
+                                else StockPortfolioCalculator.calculateHolding(
+                                    symbol = targetStock.symbol,
+                                    transactions = scopedTxsForPortfolio,
+                                    quote = null,
+                                    fxRates = uiState.exchangeRateState,
+                                ).currentShares
+                                val effectiveDiv = if (divTotal > 0.0) divTotal else divPerShare * sharesInSelectedPortfolio
                                 val dripQty = if (effectiveDiv > 0.0) effectiveDiv / dripPrice else 0.0
                                 if (dripQty > 1e-6) {
                                     viewModel.addStockTransaction(
@@ -2582,7 +3119,7 @@ private fun LoadingProtectionOverlay() {
 }
 
 @Composable
-private fun RecentsPrivacyCurtain() {
+private fun RecentsPrivacyCurtain(appName: String = "VadePlan") {
     Surface(
         modifier = Modifier
             .fillMaxSize()
@@ -2612,7 +3149,7 @@ private fun RecentsPrivacyCurtain() {
             }
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = stringResource(R.string.app_name),
+                text = appName,
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground,
@@ -2630,6 +3167,7 @@ private fun RecentsPrivacyCurtain() {
 
 @Composable
 private fun BiometricLockOverlay(
+    appName: String = "VadePlan",
     errorMessage: String?,
     cooldownSeconds: Int,
     onAuthenticate: () -> Unit,
@@ -2671,7 +3209,7 @@ private fun BiometricLockOverlay(
             Spacer(modifier = Modifier.height(22.dp))
 
             Text(
-                text = stringResource(R.string.app_name),
+                text = appName,
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground,

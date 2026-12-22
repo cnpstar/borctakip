@@ -23,7 +23,7 @@ object EncryptedBackupManager {
     const val ENVELOPE_FORMAT = "VADEPLAN_ENCRYPTED_BACKUP"
     const val ENVELOPE_VERSION = 1
     const val KDF_ALGORITHM = "PBKDF2WithHmacSHA256"
-    const val KDF_ITERATIONS = 120_000
+    const val KDF_ITERATIONS = 310_000
     const val MIN_KDF_ITERATIONS = 100_000
     const val MAX_KDF_ITERATIONS = 1_000_000
     const val CIPHER_TRANSFORMATION = "AES/GCM/NoPadding"
@@ -80,8 +80,10 @@ object EncryptedBackupManager {
         base64: Base64Codec = AndroidBase64Codec,
         iterations: Int = KDF_ITERATIONS,
     ): Result<String> {
-        require(passwordChars.size >= MIN_PASSWORD_LENGTH) {
-            "Yedekleme parolası en az $MIN_PASSWORD_LENGTH karakter olmalıdır."
+        if (passwordChars.size < MIN_PASSWORD_LENGTH) {
+            return Result.failure(
+                IllegalArgumentException("Yedekleme parolası en az $MIN_PASSWORD_LENGTH karakter olmalıdır."),
+            )
         }
         val safeIterations = iterations.coerceIn(MIN_KDF_ITERATIONS, MAX_KDF_ITERATIONS)
         val workingPassword = passwordChars.copyOf()
@@ -131,6 +133,7 @@ object EncryptedBackupManager {
     ): Result<String> {
         val workingPassword = passwordChars.copyOf()
         var keyBytes: ByteArray? = null
+        var plainBytes: ByteArray? = null
         return try {
             if (workingPassword.isEmpty()) {
                 return Result.failure(IllegalArgumentException("Lütfen yedekleme parolasını girin."))
@@ -167,7 +170,7 @@ object EncryptedBackupManager {
 
             val aad = buildAad(version, iterations, salt)
             cipher.updateAAD(aad)
-            val plainBytes = cipher.doFinal(cipherBytes)
+            plainBytes = cipher.doFinal(cipherBytes)
             Result.success(String(plainBytes, Charsets.UTF_8))
         } catch (_: AEADBadTagException) {
             Result.failure(
@@ -188,6 +191,7 @@ object EncryptedBackupManager {
         } finally {
             Arrays.fill(workingPassword, '\u0000')
             keyBytes?.let { Arrays.fill(it, 0) }
+            plainBytes?.let { Arrays.fill(it, 0.toByte()) }
         }
     }
 

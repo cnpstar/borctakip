@@ -58,6 +58,22 @@ data class BackupPayload(
 object BackupManager {
     const val BACKUP_SCHEMA_VERSION = 5
     const val MAX_RECORDS_PER_CATEGORY = 10_000
+    const val MAX_INSTALLMENTS_PER_DEBT = 600
+
+    private fun requireFiniteNonNegative(value: Double, fieldName: String): Double {
+        require(value.isFinite() && value >= 0.0) {
+            "Yedek dosyasında geçersiz sayısal değer ($fieldName)."
+        }
+        return value
+    }
+
+    private fun requireFiniteOptionalNonNegative(value: Double?, fieldName: String): Double? {
+        if (value == null) return null
+        require(value.isFinite() && value >= 0.0) {
+            "Yedek dosyasında geçersiz sayısal değer ($fieldName)."
+        }
+        return value
+    }
 
     fun exportToJson(
         debts: List<DebtWithInstallments>,
@@ -331,7 +347,7 @@ object BackupManager {
                 institution = obj.optString("institution", ""),
                 category = parsedCategory,
                 planType = PlanType.fromNameSafe(obj.optString("planType", "")),
-                totalAmount = obj.getDouble("totalAmount"),
+                totalAmount = requireFiniteNonNegative(obj.getDouble("totalAmount"), "debt.totalAmount"),
                 installmentCount = obj.optInt("installmentCount", 1),
                 firstDueDateEpochDay = obj.getLong("firstDueDateEpochDay"),
                 maturityDateEpochDay = obj.getLong("maturityDateEpochDay"),
@@ -346,8 +362,8 @@ object BackupManager {
                     null
                 },
                 renewalWarningDaysBefore = obj.optInt("renewalWarningDaysBefore", 0),
-                principalAmount = obj.optDouble("principalAmount", 0.0),
-                monthlyInterestRate = obj.optDouble("monthlyInterestRate", 0.0),
+                principalAmount = requireFiniteNonNegative(obj.optDouble("principalAmount", 0.0), "debt.principalAmount"),
+                monthlyInterestRate = requireFiniteNonNegative(obj.optDouble("monthlyInterestRate", 0.0), "debt.monthlyInterestRate"),
                 includeKkdfBsmv = obj.optBoolean(
                     "includeKkdfBsmv",
                     InterestCalculator.defaultIncludeKkdfBsmv(parsedCategory),
@@ -361,28 +377,27 @@ object BackupManager {
                 } else {
                     null
                 },
-                archivedUsdRate = if (obj.has("archivedUsdRate") && !obj.isNull("archivedUsdRate")) {
-                    obj.getDouble("archivedUsdRate")
-                } else {
-                    null
-                },
-                archivedEurRate = if (obj.has("archivedEurRate") && !obj.isNull("archivedEurRate")) {
-                    obj.getDouble("archivedEurRate")
-                } else {
-                    null
-                },
-                archivedGoldGramRate = if (obj.has("archivedGoldGramRate") && !obj.isNull("archivedGoldGramRate")) {
-                    obj.getDouble("archivedGoldGramRate")
-                } else {
-                    null
-                },
-                archivedGoldQuarterRate = if (obj.has("archivedGoldQuarterRate") && !obj.isNull("archivedGoldQuarterRate")) {
-                    obj.getDouble("archivedGoldQuarterRate")
-                } else {
-                    null
-                },
+                archivedUsdRate = requireFiniteOptionalNonNegative(
+                    if (obj.has("archivedUsdRate") && !obj.isNull("archivedUsdRate")) obj.getDouble("archivedUsdRate") else null,
+                    "debt.archivedUsdRate",
+                ),
+                archivedEurRate = requireFiniteOptionalNonNegative(
+                    if (obj.has("archivedEurRate") && !obj.isNull("archivedEurRate")) obj.getDouble("archivedEurRate") else null,
+                    "debt.archivedEurRate",
+                ),
+                archivedGoldGramRate = requireFiniteOptionalNonNegative(
+                    if (obj.has("archivedGoldGramRate") && !obj.isNull("archivedGoldGramRate")) obj.getDouble("archivedGoldGramRate") else null,
+                    "debt.archivedGoldGramRate",
+                ),
+                archivedGoldQuarterRate = requireFiniteOptionalNonNegative(
+                    if (obj.has("archivedGoldQuarterRate") && !obj.isNull("archivedGoldQuarterRate")) obj.getDouble("archivedGoldQuarterRate") else null,
+                    "debt.archivedGoldQuarterRate",
+                ),
             )
             val instArr = obj.optJSONArray("installments") ?: JSONArray()
+            require(instArr.length() <= MAX_INSTALLMENTS_PER_DEBT) {
+                "Yedek dosyasındaki bir borca ait taksit sayısı güvenlik sınırını ($MAX_INSTALLMENTS_PER_DEBT) aşıyor."
+            }
             val instList = mutableListOf<InstallmentEntity>()
             for (j in 0 until instArr.length()) {
                 val io = instArr.getJSONObject(j)
@@ -391,7 +406,7 @@ object BackupManager {
                         debtId = 0L,
                         installmentNumber = io.getInt("installmentNumber"),
                         totalInstallments = io.getInt("totalInstallments"),
-                        amount = io.getDouble("amount"),
+                        amount = requireFiniteNonNegative(io.getDouble("amount"), "installment.amount"),
                         dueDateEpochDay = io.getLong("dueDateEpochDay"),
                         isPaid = io.optBoolean("isPaid", false),
                         paidAtMillis = if (io.has("paidAtMillis") && !io.isNull("paidAtMillis")) {
@@ -419,7 +434,7 @@ object BackupManager {
                     source = obj.optString("source", ""),
                     category = IncomeCategory.fromNameSafe(obj.optString("category", "")),
                     frequency = IncomeFrequency.fromNameSafe(obj.optString("frequency", "")),
-                    amount = obj.getDouble("amount"),
+                    amount = requireFiniteNonNegative(obj.getDouble("amount"), "income.amount"),
                     dateEpochDay = obj.getLong("dateEpochDay"),
                     isActive = obj.optBoolean("isActive", true),
                     notes = obj.optString("notes", ""),
@@ -439,8 +454,8 @@ object BackupManager {
                 SavingsGoalEntity(
                     title = obj.getString("title"),
                     currency = GoalCurrency.fromNameSafe(obj.optString("currency", "TRY")),
-                    targetAmount = obj.getDouble("targetAmount"),
-                    currentAmount = obj.optDouble("currentAmount", 0.0),
+                    targetAmount = requireFiniteNonNegative(obj.getDouble("targetAmount"), "goal.targetAmount"),
+                    currentAmount = requireFiniteNonNegative(obj.optDouble("currentAmount", 0.0), "goal.currentAmount"),
                     targetDateEpochDay = if (obj.has("targetDateEpochDay") && !obj.isNull("targetDateEpochDay")) {
                         obj.getLong("targetDateEpochDay")
                     } else {
@@ -464,7 +479,7 @@ object BackupManager {
                     personName = obj.getString("personName"),
                     direction = LedgerDirection.fromNameSafe(obj.optString("direction", "")),
                     currency = LedgerCurrency.fromNameSafe(obj.optString("currency", "TRY")),
-                    amount = obj.getDouble("amount"),
+                    amount = requireFiniteNonNegative(obj.getDouble("amount"), "personalLedger.amount"),
                     dueDateEpochDay = if (obj.has("dueDateEpochDay") && !obj.isNull("dueDateEpochDay")) {
                         obj.getLong("dueDateEpochDay")
                     } else {
@@ -489,7 +504,7 @@ object BackupManager {
                     title = obj.getString("title"),
                     category = AnnualExpenseCategory.fromNameSafe(obj.optString("category", "")),
                     recurrence = AnnualRecurrence.fromNameSafe(obj.optString("recurrence", "")),
-                    amount = obj.getDouble("amount"),
+                    amount = requireFiniteNonNegative(obj.getDouble("amount"), "annualExpense.amount"),
                     nextDueDateEpochDay = obj.getLong("nextDueDateEpochDay"),
                     warningDaysBefore = obj.optInt("warningDaysBefore", 0),
                     tags = obj.optString("tags", ""),
@@ -510,17 +525,15 @@ object BackupManager {
                 SavingsAssetEntity(
                     title = obj.getString("title"),
                     assetType = SavingsAssetType.fromNameSafe(obj.optString("assetType", "")),
-                    quantity = obj.getDouble("quantity"),
-                    purchaseUnitPriceTry = if (obj.has("purchaseUnitPriceTry") && !obj.isNull("purchaseUnitPriceTry")) {
-                        obj.getDouble("purchaseUnitPriceTry")
-                    } else {
-                        null
-                    },
-                    customUnitPriceTry = if (obj.has("customUnitPriceTry") && !obj.isNull("customUnitPriceTry")) {
-                        obj.getDouble("customUnitPriceTry")
-                    } else {
-                        null
-                    },
+                    quantity = requireFiniteNonNegative(obj.getDouble("quantity"), "savingsAsset.quantity"),
+                    purchaseUnitPriceTry = requireFiniteOptionalNonNegative(
+                        if (obj.has("purchaseUnitPriceTry") && !obj.isNull("purchaseUnitPriceTry")) obj.getDouble("purchaseUnitPriceTry") else null,
+                        "savingsAsset.purchaseUnitPriceTry",
+                    ),
+                    customUnitPriceTry = requireFiniteOptionalNonNegative(
+                        if (obj.has("customUnitPriceTry") && !obj.isNull("customUnitPriceTry")) obj.getDouble("customUnitPriceTry") else null,
+                        "savingsAsset.customUnitPriceTry",
+                    ),
                     locationOrCustody = obj.optString("locationOrCustody", ""),
                     notes = obj.optString("notes", ""),
                     createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),
@@ -600,12 +613,12 @@ object BackupManager {
                     market = StockMarket.fromNameSafe(obj.optString("market", "")),
                     currency = StockCurrency.fromNameSafe(obj.optString("currency", "TRY")),
                     type = StockTransactionType.fromNameSafe(obj.optString("type", "")),
-                    quantity = obj.optDouble("quantity", 0.0),
-                    unitPrice = obj.optDouble("unitPrice", 0.0),
-                    commission = obj.optDouble("commission", 0.0),
-                    splitMultiplier = obj.optDouble("splitMultiplier", 1.0),
-                    dividendTotalNet = obj.optDouble("dividendTotalNet", 0.0),
-                    dividendPerShare = obj.optDouble("dividendPerShare", 0.0),
+                    quantity = requireFiniteNonNegative(obj.optDouble("quantity", 0.0), "stockTransaction.quantity"),
+                    unitPrice = requireFiniteNonNegative(obj.optDouble("unitPrice", 0.0), "stockTransaction.unitPrice"),
+                    commission = requireFiniteNonNegative(obj.optDouble("commission", 0.0), "stockTransaction.commission"),
+                    splitMultiplier = requireFiniteNonNegative(obj.optDouble("splitMultiplier", 1.0), "stockTransaction.splitMultiplier"),
+                    dividendTotalNet = requireFiniteNonNegative(obj.optDouble("dividendTotalNet", 0.0), "stockTransaction.dividendTotalNet"),
+                    dividendPerShare = requireFiniteNonNegative(obj.optDouble("dividendPerShare", 0.0), "stockTransaction.dividendPerShare"),
                     transactionDateEpochDay = obj.getLong("transactionDateEpochDay"),
                     notes = obj.optString("notes", ""),
                     createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),

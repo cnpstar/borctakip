@@ -80,6 +80,7 @@ import com.example.data.model.PlanType
 import com.example.data.model.TagUtils
 import com.example.ui.components.accentColor
 import com.example.ui.components.icon
+import com.example.ui.components.maskedCurrency
 import com.example.ui.theme.AmountBodyStyle
 import com.example.ui.theme.LocalVadeColors
 import java.util.Locale
@@ -212,8 +213,8 @@ fun AddDebtSheet(
         amountMode == AmountInputMode.PER_INSTALLMENT -> installmentAmountText
         else -> totalDebtAmountText
     }
-    val parsedAmount = activeAmountText.replace(",", ".").trim().toDoubleOrNull() ?: 0.0
-    val parsedPrincipalInput = principalText.replace(",", ".").trim().toDoubleOrNull() ?: 0.0
+    val parsedAmount = DateUtils.parseTurkishDouble(activeAmountText) ?: 0.0
+    val parsedPrincipalInput = DateUtils.parseTurkishDouble(principalText) ?: 0.0
     val parsedTotalTerm = when (selectedPlanType) {
         PlanType.INSTALLMENT -> installmentCountText.trim().toIntOrNull()?.coerceIn(1, 240) ?: 1
         else -> 1
@@ -228,7 +229,7 @@ fun AddDebtSheet(
     } else {
         0
     }
-    val parsedMonthlyRate = monthlyInterestRateText.replace(",", ".").trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val parsedMonthlyRate = DateUtils.parseTurkishDecimal(monthlyInterestRateText)?.coerceAtLeast(0.0) ?: 0.0
 
     // Auto-solve nominal monthly interest rate in "Hazır Taksit" mode when principal + totalTerm + installment are given
     LaunchedEffect(
@@ -367,7 +368,7 @@ fun AddDebtSheet(
     }
     val heroMetricValue = when {
         isCreditCardPendingMode -> "Ekstre Bekleniyor"
-        previewPerMonth > 0.0 -> DateUtils.formatCurrency(previewPerMonth)
+        previewPerMonth > 0.0 -> maskedCurrency(previewPerMonth)
         else -> "Tutar girin"
     }
     val heroSecondaryTag = when {
@@ -389,7 +390,7 @@ fun AddDebtSheet(
         val amt = if (isCreditCardPendingMode) {
             0.0
         } else {
-            activeAmountText.replace(",", ".").trim().toDoubleOrNull()
+            DateUtils.parseTurkishDouble(activeAmountText)
         }
         if (!isCreditCardPendingMode && (amt == null || amt <= 0.0)) {
             amountError = "Lütfen geçerli bir tutar girin."
@@ -540,7 +541,7 @@ fun AddDebtSheet(
                                             modifier = Modifier.size(16.dp),
                                         )
                                     },
-                                    modifier = Modifier.testTag("sheet_cat_${cat.name.lowercase()}"),
+                                    modifier = Modifier.testTag("sheet_cat_${cat.name.lowercase(Locale.US)}"),
                                 )
                             }
                         }
@@ -571,7 +572,7 @@ fun AddDebtSheet(
                                         }
                                     },
                                     label = { Text(pt.titleTr) },
-                                    modifier = Modifier.testTag("sheet_plan_${pt.name.lowercase()}"),
+                                    modifier = Modifier.testTag("sheet_plan_${pt.name.lowercase(Locale.US)}"),
                                 )
                             }
                         }
@@ -675,7 +676,7 @@ fun AddDebtSheet(
                                             }
                                         },
                                         label = { Text(mode.titleTr) },
-                                        modifier = Modifier.testTag("amount_mode_${mode.name.lowercase()}"),
+                                        modifier = Modifier.testTag("amount_mode_${mode.name.lowercase(Locale.US)}"),
                                     )
                                 }
                             }
@@ -742,7 +743,7 @@ fun AddDebtSheet(
                                             amountError = null
                                         },
                                         label = { Text(mode.titleTr) },
-                                        modifier = Modifier.testTag("cc_mode_${mode.name.lowercase()}"),
+                                        modifier = Modifier.testTag("cc_mode_${mode.name.lowercase(Locale.US)}"),
                                     )
                                 }
                             }
@@ -1131,17 +1132,17 @@ fun AddDebtSheet(
                                         isCreditCardPendingMode ->
                                             "Aylık sürekli kredi kartı takibi • Ekstre Bekleniyor"
                                         isCreditCardRecurring && creditCardStatementMode == CreditCardStatementMode.CURRENT_KNOWN ->
-                                            "Bu ayki ekstre: ${DateUtils.formatCurrency(parsedAmount)} • Ödendikçe sonraki ay açılır"
+                                            "Bu ayki ekstre: ${maskedCurrency(parsedAmount)} • Ödendikçe sonraki ay açılır"
                                         selectedPlanType == PlanType.MONTHLY_RECURRING && selectedCategory == DebtCategory.OVERDRAFT ->
-                                            "Aktif Ek Hesap bakiyesi: ${DateUtils.formatCurrency(parsedAmount)}"
+                                            "Aktif Ek Hesap bakiyesi: ${maskedCurrency(parsedAmount)}"
                                         selectedPlanType == PlanType.MONTHLY_RECURRING && selectedCategory == DebtCategory.SUBSCRIPTION_BILL ->
-                                            "Aylık düzenli ödeme: ${DateUtils.formatCurrency(parsedAmount)} • Ödendikçe sonraki ay eklenir"
+                                            "Aylık düzenli ödeme: ${maskedCurrency(parsedAmount)} • Ödendikçe sonraki ay eklenir"
                                         selectedPlanType == PlanType.MONTHLY_RECURRING ->
-                                            "Aylık sürekli dönem: ${DateUtils.formatCurrency(parsedAmount)}"
+                                            "Aylık sürekli dönem: ${maskedCurrency(parsedAmount)}"
                                         selectedPlanType == PlanType.SINGLE_DEADLINE ->
-                                            "Tek ödeme: ${DateUtils.formatCurrency(previewTotal)} • Son tarih: ${DateUtils.formatDateShort(firstDueDateEpochDay)}"
+                                            "Tek ödeme: ${maskedCurrency(previewTotal)} • Son tarih: ${DateUtils.formatDateShort(firstDueDateEpochDay)}"
                                         else ->
-                                            "$parsedRemainingTerm taksit × ${DateUtils.formatCurrency(previewPerMonth)} = ${DateUtils.formatCurrency(previewTotal)}"
+                                            "$parsedRemainingTerm taksit × ${maskedCurrency(previewPerMonth)} = ${maskedCurrency(previewTotal)}"
                                     },
                                     style = AmountBodyStyle,
                                     fontWeight = FontWeight.Bold,
@@ -1152,7 +1153,7 @@ fun AddDebtSheet(
                                     val previewPriorPaidAmount = previewPerMonth * priorPaidCount
                                     Text(
                                         text = if (previewPriorPaidAmount > 0.0) {
-                                            "Toplam $parsedTotalTerm ay vadeden önceki $priorPaidCount taksit (≈ ${DateUtils.formatCurrency(previewPriorPaidAmount, false)}) ödenmiş sayılır; yalnızca kalan $parsedRemainingTerm taksit eklenecek."
+                                            "Toplam $parsedTotalTerm ay vadeden önceki $priorPaidCount taksit (≈ ${maskedCurrency(previewPriorPaidAmount, false)}) ödenmiş sayılır; yalnızca kalan $parsedRemainingTerm taksit eklenecek."
                                         } else {
                                             "Toplam $parsedTotalTerm ay vadeden önceki $priorPaidCount taksit ödenmiş sayılır; yalnızca kalan $parsedRemainingTerm taksit eklenecek."
                                         },
@@ -1175,7 +1176,7 @@ fun AddDebtSheet(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                             Text(
-                                                text = DateUtils.formatCurrency(activeLoanPreview.principalAmount, false),
+                                                text = maskedCurrency(activeLoanPreview.principalAmount, false),
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.Bold,
                                             )
@@ -1187,7 +1188,7 @@ fun AddDebtSheet(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                             Text(
-                                                text = DateUtils.formatCurrency(activeLoanPreview.totalNetInterestAllTerms, false),
+                                                text = maskedCurrency(activeLoanPreview.totalNetInterestAllTerms, false),
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.Bold,
                                                 color = vade.dueSoon,
@@ -1201,7 +1202,7 @@ fun AddDebtSheet(
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
                                                 Text(
-                                                    text = DateUtils.formatCurrency(activeLoanPreview.totalTaxAllTerms, false),
+                                                    text = maskedCurrency(activeLoanPreview.totalTaxAllTerms, false),
                                                     style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = FontWeight.Bold,
                                                     color = vade.overdue,
@@ -1210,7 +1211,7 @@ fun AddDebtSheet(
                                         }
                                     }
                                     Text(
-                                        text = "Tüm vade toplam geri ödeme: ${DateUtils.formatCurrency(activeLoanPreview.totalRepaymentAllTerms, false)}",
+                                        text = "Tüm vade toplam geri ödeme: ${maskedCurrency(activeLoanPreview.totalRepaymentAllTerms, false)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -1218,9 +1219,9 @@ fun AddDebtSheet(
                                     HorizontalDivider(color = accentColor.copy(alpha = 0.16f))
                                     Text(
                                         text = if (includeKkdfBsmv) {
-                                            "Aylık tahmini faiz+vergi yükü: ${DateUtils.formatCurrency(revolvingPreview.monthlyTotalCost)} (Günlük ≈ ${DateUtils.formatCurrency(revolvingPreview.dailyTotalCost)})"
+                                            "Aylık tahmini faiz+vergi yükü: ${maskedCurrency(revolvingPreview.monthlyTotalCost)} (Günlük ≈ ${maskedCurrency(revolvingPreview.dailyTotalCost)})"
                                         } else {
-                                            "Aylık tahmini faiz yükü: ${DateUtils.formatCurrency(revolvingPreview.monthlyNetInterest)} (Günlük ≈ ${DateUtils.formatCurrency(revolvingPreview.dailyTotalCost)})"
+                                            "Aylık tahmini faiz yükü: ${maskedCurrency(revolvingPreview.monthlyNetInterest)} (Günlük ≈ ${maskedCurrency(revolvingPreview.dailyTotalCost)})"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
@@ -1394,7 +1395,7 @@ fun AddDebtSheet(
                                                     }
                                                 },
                                                 label = { Text("${pType.shortTitleTr} (${pType.legalRenewalWindowDays}g)") },
-                                                modifier = Modifier.testTag("debt_policy_type_${pType.name.lowercase()}"),
+                                                modifier = Modifier.testTag("debt_policy_type_${pType.name.lowercase(Locale.US)}"),
                                             )
                                         }
                                     }
@@ -1498,7 +1499,7 @@ fun AddDebtSheet(
                                     }
                                 },
                                 label = { Text("#$tag") },
-                                modifier = Modifier.testTag("debt_tag_${tag.lowercase()}"),
+                                modifier = Modifier.testTag("debt_tag_${tag.lowercase(Locale.US)}"),
                             )
                         }
                     }

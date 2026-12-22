@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,10 +25,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -39,6 +48,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,12 +63,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.DateUtils
 import com.example.data.model.DebtCategory
 import com.example.ui.VadePlanUiState
-import com.example.ui.components.InstallmentRowCard
+import com.example.ui.components.AnimatedCurrencyText
+import com.example.ui.components.SwipeableInstallmentCard
+import com.example.ui.components.LocalDisplayFormat
+import com.example.ui.components.LocalMotionPrefs
 import com.example.ui.components.LocalPrivacyMode
 import com.example.ui.components.icon
 import com.example.ui.components.maskedCompactCurrency
@@ -66,8 +81,11 @@ import com.example.ui.components.maskedEur
 import com.example.ui.components.maskedGoldGrams
 import com.example.ui.components.maskedQuarterGold
 import com.example.ui.components.maskedUsd
+import com.example.ui.components.vadeEntrance
+import com.example.ui.components.vadePressScale
+import com.example.ui.components.vadeTapScale
 import com.example.ui.theme.AmountBodyStyle
-import androidx.compose.foundation.clickable
+import java.util.Locale
 import androidx.compose.material.icons.filled.CurrencyExchange
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -114,6 +132,11 @@ fun HomeScreen(
     onQuickAddAsset: () -> Unit = {},
     onQuickAddPerson: () -> Unit = {},
     onOpenVault: () -> Unit = {},
+    onSnoozeInstallment: (InstallmentWithDebt) -> Unit = {},
+    onOpenSmartQuickAdd: () -> Unit = {},
+    onOpenFinancialLab: () -> Unit = {},
+    onClearDemoData: () -> Unit = {},
+    onLoadDemoData: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val vade = LocalVadeColors.current
@@ -127,6 +150,12 @@ fun HomeScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(spacing.sectionGap),
     ) {
+        if (uiState.extendedPreferences.demoModeActive) {
+            item(key = "demo_mode_banner") {
+                DemoModeBanner(onClearDemoData = onClearDemoData)
+            }
+        }
+
         item(key = "hero_card") {
             MonthlyHeroCard(
                 uiState = uiState,
@@ -196,6 +225,8 @@ fun HomeScreen(
                     item(key = "home_quick_actions") {
                         HomeQuickActionsCard(
                             modules = modules,
+                            onOpenSmartQuickAdd = onOpenSmartQuickAdd,
+                            onOpenFinancialLab = onOpenFinancialLab,
                             onAddDebt = { onAddDebtWithCategory(uiState.personalization.defaultDebtCategory) },
                             onAddIncome = { onAddIncomeWithCategory(IncomeCategory.SALARY) },
                             onAddAsset = onQuickAddAsset,
@@ -231,33 +262,48 @@ fun HomeScreen(
                                 items = uiState.overdueItems,
                                 key = { "overdue_${it.installment.id}" },
                             ) { item ->
-                                InstallmentRowCard(
+                                SwipeableInstallmentCard(
                                     item = item,
                                     onTogglePaid = { markPaid ->
                                         onToggleInstallmentPaid(item.installment.id, markPaid)
                                     },
-                                    onClick = { onOpenDebtDetail(item.debt.id) },
+                                    onSnoozeOneDay = { onSnoozeInstallment(item) },
                                     onEnterStatementAmount = { onEnterStatementAmount(item) },
+                                    onClick = { onOpenDebtDetail(item.debt.id) },
                                 )
                             }
                         }
 
                         item(key = "upcoming_header") {
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                Text(
-                                    text = stringResource(R.string.home_upcoming_title),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                )
-                                Text(
-                                    text = "${uiState.upcomingItems.size} bekleyen",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.home_upcoming_title),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                    )
+                                    Text(
+                                        text = "${uiState.upcomingItems.size} bekleyen",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (uiState.upcomingItems.isNotEmpty() || uiState.overdueItems.isNotEmpty()) {
+                                    Text(
+                                        text = "İpucu: Ödemek için sağa, +1 gün ertelemek için sola kaydırın",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
 
@@ -298,13 +344,14 @@ fun HomeScreen(
                                 items = uiState.upcomingItems.take(12),
                                 key = { "upcoming_${it.installment.id}" },
                             ) { item ->
-                                InstallmentRowCard(
+                                SwipeableInstallmentCard(
                                     item = item,
                                     onTogglePaid = { markPaid ->
                                         onToggleInstallmentPaid(item.installment.id, markPaid)
                                     },
-                                    onClick = { onOpenDebtDetail(item.debt.id) },
+                                    onSnoozeOneDay = { onSnoozeInstallment(item) },
                                     onEnterStatementAmount = { onEnterStatementAmount(item) },
+                                    onClick = { onOpenDebtDetail(item.debt.id) },
                                 )
                             }
                         }
@@ -326,6 +373,7 @@ fun HomeScreen(
                 HomeEmptyStateCard(
                     onAddDebtWithCategory = onAddDebtWithCategory,
                     onAddSalary = { onAddIncomeWithCategory(IncomeCategory.SALARY) },
+                    onLoadDemoData = onLoadDemoData,
                 )
             }
         } else {
@@ -342,6 +390,7 @@ fun HomeScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         DebtCategory.entries.forEach { category ->
+                            val chipInteraction = remember { MutableInteractionSource() }
                             AssistChip(
                                 onClick = { onAddDebtWithCategory(category) },
                                 label = { Text(category.shortTitleTr) },
@@ -352,7 +401,10 @@ fun HomeScreen(
                                         modifier = Modifier.size(18.dp),
                                     )
                                 },
-                                modifier = Modifier.testTag("quick_add_${category.name.lowercase()}"),
+                                interactionSource = chipInteraction,
+                                modifier = Modifier
+                                    .vadeTapScale(chipInteraction)
+                                    .testTag("quick_add_${category.name.lowercase(Locale.US)}"),
                             )
                         }
                     }
@@ -363,18 +415,103 @@ fun HomeScreen(
 }
 
 @Composable
+private fun DemoModeBanner(
+    onClearDemoData: () -> Unit,
+) {
+    val vade = LocalVadeColors.current
+    val clearInteraction = remember { MutableInteractionSource() }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .vadeEntrance(0)
+            .testTag("home_demo_mode_banner"),
+        shape = MaterialTheme.shapes.large,
+        color = vade.dueSoonContainer.copy(alpha = 0.85f),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    width = 1.dp,
+                    color = vade.dueSoon.copy(alpha = 0.45f),
+                    shape = MaterialTheme.shapes.large,
+                )
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Science,
+                    contentDescription = "Demo modu",
+                    tint = vade.dueSoon,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = "Demo Modu Aktif — Örnek verileri inceliyorsunuz",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Button(
+                    onClick = onClearDemoData,
+                    interactionSource = clearInteraction,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .vadeTapScale(clearInteraction)
+                        .testTag("home_clear_demo_btn"),
+                ) {
+                    Text(
+                        text = "Gerçek Verilere Geç",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun MonthlyHeroCard(
     uiState: VadePlanUiState,
     onViewReports: () -> Unit,
 ) {
     val vade = LocalVadeColors.current
+    val motionPrefs = LocalMotionPrefs.current
     val gradient = Brush.linearGradient(
         colors = listOf(vade.heroStart, vade.heroEnd),
+    )
+    val reportsInteraction = remember { MutableInteractionSource() }
+    val animatedProgress by animateFloatAsState(
+        targetValue = uiState.currentMonthProgress.coerceIn(0f, 1f),
+        animationSpec = if (motionPrefs.animationsEnabled) {
+            tween(durationMillis = 520, easing = FastOutSlowInEasing)
+        } else {
+            tween(durationMillis = 0)
+        },
+        label = "hero_month_progress",
     )
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .vadeEntrance(0)
             .clip(MaterialTheme.shapes.extraLarge)
             .background(gradient)
             .drawBehind {
@@ -411,8 +548,11 @@ private fun MonthlyHeroCard(
 
                 TextButton(
                     onClick = onViewReports,
+                    interactionSource = reportsInteraction,
                     colors = ButtonDefaults.textButtonColors(contentColor = vade.heroText),
-                    modifier = Modifier.testTag("hero_reports_button"),
+                    modifier = Modifier
+                        .vadeTapScale(reportsInteraction)
+                        .testTag("hero_reports_button"),
                 ) {
                     Text(
                         text = "Aylık Rapor →",
@@ -431,18 +571,52 @@ private fun MonthlyHeroCard(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            Text(
-                text = maskedCurrency(uiState.currentMonthRemaining),
+            AnimatedCurrencyText(
+                amount = uiState.currentMonthRemaining,
                 style = AmountDisplayStyle,
                 color = vade.heroText,
                 modifier = Modifier.testTag("hero_remaining_amount"),
             )
 
-            SecondaryCurrencyTag(
-                amountTry = uiState.currentMonthRemaining,
-                fx = uiState.exchangeRateState,
-                textColor = vade.heroSubtext,
-            )
+            Spacer(modifier = Modifier.height(6.dp))
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                SecondaryCurrencyTag(
+                    amountTry = uiState.currentMonthRemaining,
+                    fx = uiState.exchangeRateState,
+                    textColor = vade.heroSubtext,
+                )
+
+                Surface(
+                    color = Color.White.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.testTag("hero_net_worth_pill"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "Net Servet:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = vade.heroSubtext,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = maskedCurrency(uiState.netWorthTry, showDecimals = false),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (uiState.netWorthTry >= 0.0) Color(0xFF8EF0D0) else Color(0xFFFFB4A8),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
 
             if (uiState.currentMonthPendingStatementsCount > 0) {
                 Spacer(modifier = Modifier.height(6.dp))
@@ -462,7 +636,7 @@ private fun MonthlyHeroCard(
             Spacer(modifier = Modifier.height(14.dp))
 
             LinearProgressIndicator(
-                progress = { uiState.currentMonthProgress },
+                progress = { animatedProgress },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(8.dp)
@@ -533,47 +707,49 @@ private fun NotificationPermissionBanner(
     onRequestPermission: () -> Unit,
 ) {
     val vade = LocalVadeColors.current
-    AnimatedVisibility(visible = true) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.large,
-            color = vade.dueSoonContainer,
+    val allowInteraction = remember { MutableInteractionSource() }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = vade.dueSoonContainer,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.NotificationsOff,
-                    contentDescription = "Bildirimler kapalı",
-                    tint = vade.dueSoon,
-                    modifier = Modifier.size(24.dp),
+            Icon(
+                imageVector = Icons.Filled.NotificationsOff,
+                contentDescription = "Bildirimler kapalı",
+                tint = vade.dueSoon,
+                modifier = Modifier.size(24.dp),
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.notif_banner_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.notif_banner_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = stringResource(R.string.notif_banner_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                TextButton(
-                    onClick = onRequestPermission,
-                    modifier = Modifier.testTag("banner_allow_notifications_btn"),
-                ) {
-                    Text(
-                        text = "İzin Ver",
-                        fontWeight = FontWeight.Bold,
-                        color = vade.dueSoon,
-                    )
-                }
+                Text(
+                    text = stringResource(R.string.notif_banner_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(
+                onClick = onRequestPermission,
+                interactionSource = allowInteraction,
+                modifier = Modifier
+                    .vadeTapScale(allowInteraction)
+                    .testTag("banner_allow_notifications_btn"),
+            ) {
+                Text(
+                    text = "İzin Ver",
+                    fontWeight = FontWeight.Bold,
+                    color = vade.dueSoon,
+                )
             }
         }
     }
@@ -590,8 +766,9 @@ private fun HomeIncomeAndFxStrip(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .vadeEntrance(1)
             .clip(MaterialTheme.shapes.large)
-            .clickable(onClick = onOpenIncomes)
+            .vadePressScale(onClick = onOpenIncomes)
             .testTag("home_income_fx_strip_card"),
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
@@ -632,8 +809,9 @@ private fun HomeIncomeAndFxStrip(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    val isMasked = LocalDisplayFormat.current.privacyMode || LocalPrivacyMode.current
                     Text(
-                        text = if (LocalPrivacyMode.current) {
+                        text = if (isMasked) {
                             maskedCurrency(uiState.currentMonthNetBalance, showDecimals = false)
                         } else {
                             (if (isPositive) "+" else "") +
@@ -726,6 +904,7 @@ private fun HomeIncomeAndFxStrip(
 private fun HomeEmptyStateCard(
     onAddDebtWithCategory: (DebtCategory) -> Unit,
     onAddSalary: () -> Unit,
+    onLoadDemoData: () -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -814,6 +993,31 @@ private fun HomeEmptyStateCard(
                 )
             }
 
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedButton(
+                onClick = onLoadDemoData,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("empty_load_demo_btn"),
+                shape = MaterialTheme.shapes.medium,
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.secondary,
+                ),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Örnek Portföyü Dene (Demo)",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+
             Spacer(modifier = Modifier.height(14.dp))
 
             FlowRow(
@@ -822,6 +1026,7 @@ private fun HomeEmptyStateCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 DebtCategory.entries.forEach { cat ->
+                    val emptyChipInteraction = remember { MutableInteractionSource() }
                     AssistChip(
                         onClick = { onAddDebtWithCategory(cat) },
                         label = { Text(cat.shortTitleTr) },
@@ -832,7 +1037,10 @@ private fun HomeEmptyStateCard(
                                 modifier = Modifier.size(16.dp),
                             )
                         },
-                        modifier = Modifier.testTag("empty_cat_${cat.name.lowercase()}"),
+                        interactionSource = emptyChipInteraction,
+                        modifier = Modifier
+                            .vadeTapScale(emptyChipInteraction)
+                            .testTag("empty_cat_${cat.name.lowercase(Locale.US)}"),
                     )
                 }
             }
@@ -1023,8 +1231,9 @@ private fun HealthScoreMiniCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .vadeEntrance(2)
             .clip(MaterialTheme.shapes.large)
-            .clickable(onClick = onOpenReports)
+            .vadePressScale(onClick = onOpenReports)
             .testTag("home_health_score_card"),
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
@@ -1126,8 +1335,9 @@ private fun AiAdvisorShortcutCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .vadeEntrance(3)
             .clip(MaterialTheme.shapes.large)
-            .clickable(onClick = onOpenReports)
+            .vadePressScale(onClick = onOpenReports)
             .testTag("home_ai_advisor_shortcut_card"),
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
@@ -1273,8 +1483,8 @@ private fun PolicyRenewalAlertsCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable { onOpenAlert(alert) }
-                        .testTag("home_renewal_item_${alert.source.name.lowercase()}_${alert.sourceId}"),
+                        .vadePressScale { onOpenAlert(alert) }
+                        .testTag("home_renewal_item_${alert.source.name.lowercase(Locale.US)}_${alert.sourceId}"),
                 ) {
                     Row(
                         modifier = Modifier
@@ -1319,6 +1529,8 @@ private fun PolicyRenewalAlertsCard(
 @Composable
 private fun HomeQuickActionsCard(
     modules: ModuleVisibility,
+    onOpenSmartQuickAdd: () -> Unit,
+    onOpenFinancialLab: () -> Unit,
     onAddDebt: () -> Unit,
     onAddIncome: () -> Unit,
     onAddAsset: () -> Unit,
@@ -1341,16 +1553,35 @@ private fun HomeQuickActionsCard(
                     color = MaterialTheme.colorScheme.outlineVariant,
                     shape = MaterialTheme.shapes.large,
                 )
+                .horizontalScroll(rememberScrollState())
                 .padding(10.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            QuickActionTile(
+                label = "Hızlı Yaz",
+                icon = Icons.Filled.Bolt,
+                tint = vade.dueSoon,
+                onClick = onOpenSmartQuickAdd,
+                modifier = Modifier
+                    .width(72.dp)
+                    .testTag("quick_action_smart_add"),
+            )
+            QuickActionTile(
+                label = "Finans Lab",
+                icon = Icons.Filled.Calculate,
+                tint = MaterialTheme.colorScheme.secondary,
+                onClick = onOpenFinancialLab,
+                modifier = Modifier
+                    .width(76.dp)
+                    .testTag("quick_action_financial_lab"),
+            )
             QuickActionTile(
                 label = "Borç",
                 icon = Icons.Filled.AccountBalanceWallet,
                 tint = MaterialTheme.colorScheme.primary,
                 onClick = onAddDebt,
                 modifier = Modifier
-                    .weight(1f)
+                    .width(68.dp)
                     .testTag("quick_action_debt"),
             )
             QuickActionTile(
@@ -1359,7 +1590,7 @@ private fun HomeQuickActionsCard(
                 tint = vade.paid,
                 onClick = onAddIncome,
                 modifier = Modifier
-                    .weight(1f)
+                    .width(68.dp)
                     .testTag("quick_action_income"),
             )
             if (modules.showSavingsAssets) {
@@ -1369,7 +1600,7 @@ private fun HomeQuickActionsCard(
                     tint = vade.dueSoon,
                     onClick = onAddAsset,
                     modifier = Modifier
-                        .weight(1f)
+                        .width(68.dp)
                         .testTag("quick_action_asset"),
                 )
             }
@@ -1380,7 +1611,7 @@ private fun HomeQuickActionsCard(
                     tint = MaterialTheme.colorScheme.tertiary,
                     onClick = onOpenVault,
                     modifier = Modifier
-                        .weight(1f)
+                        .width(68.dp)
                         .testTag("quick_action_vault"),
                 )
             }
@@ -1391,7 +1622,7 @@ private fun HomeQuickActionsCard(
                     tint = vade.catCreditCard,
                     onClick = onAddPerson,
                     modifier = Modifier
-                        .weight(1f)
+                        .width(68.dp)
                         .testTag("quick_action_person"),
                 )
             }
@@ -1411,7 +1642,7 @@ private fun QuickActionTile(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .background(tint.copy(alpha = 0.10f))
-            .clickable(onClick = onClick)
+            .vadePressScale(pressedScale = 0.94f, onClick = onClick)
             .padding(vertical = 10.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1428,6 +1659,7 @@ private fun QuickActionTile(
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

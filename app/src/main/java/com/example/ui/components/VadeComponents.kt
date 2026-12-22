@@ -1,14 +1,17 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -20,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -29,6 +33,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -44,14 +49,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.text.input.KeyboardType
@@ -60,7 +69,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -376,11 +388,15 @@ fun InstallmentRowCard(
         label = "checkTint",
     )
 
+    val motionPrefs = LocalMotionPrefs.current
+    val haptic = LocalHapticFeedback.current
+    val actionInteraction = remember { MutableInteractionSource() }
+
     Card(
         modifier = modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.medium)
-            .clickable(onClick = onClick)
+            .vadePressScale(onClick = onClick)
             .testTag("installment_card_${inst.id}"),
         shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(
@@ -504,8 +520,16 @@ fun InstallmentRowCard(
 
             if (isPendingStatement) {
                 IconButton(
-                    onClick = { onEnterStatementAmount?.invoke() ?: onClick() },
-                    modifier = Modifier.testTag("enter_statement_btn_${inst.id}"),
+                    onClick = {
+                        if (motionPrefs.hapticsEnabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        onEnterStatementAmount?.invoke() ?: onClick()
+                    },
+                    interactionSource = actionInteraction,
+                    modifier = Modifier
+                        .vadeTapScale(actionInteraction, pressedScale = 0.88f)
+                        .testTag("enter_statement_btn_${inst.id}"),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Edit,
@@ -516,8 +540,16 @@ fun InstallmentRowCard(
                 }
             } else {
                 IconButton(
-                    onClick = { onTogglePaid(!inst.isPaid) },
-                    modifier = Modifier.testTag("toggle_paid_btn_${inst.id}"),
+                    onClick = {
+                        if (motionPrefs.hapticsEnabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        onTogglePaid(!inst.isPaid)
+                    },
+                    interactionSource = actionInteraction,
+                    modifier = Modifier
+                        .vadeTapScale(actionInteraction, pressedScale = 0.86f)
+                        .testTag("toggle_paid_btn_${inst.id}"),
                 ) {
                     Icon(
                         imageVector = if (inst.isPaid) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
@@ -529,6 +561,167 @@ fun InstallmentRowCard(
             }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SwipeableInstallmentCard(
+    item: InstallmentWithDebt,
+    onTogglePaid: (Boolean) -> Unit,
+    onSnoozeOneDay: () -> Unit,
+    onEnterStatementAmount: () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val vade = LocalVadeColors.current
+    val motionPrefs = LocalMotionPrefs.current
+    val haptic = LocalHapticFeedback.current
+    val currentItem by rememberUpdatedState(item)
+    val currentTogglePaid by rememberUpdatedState(onTogglePaid)
+    val currentSnooze by rememberUpdatedState(onSnoozeOneDay)
+    val currentEnterStatement by rememberUpdatedState(onEnterStatementAmount)
+    val currentHapticsEnabled by rememberUpdatedState(motionPrefs.hapticsEnabled)
+
+    val inst = item.installment
+    val isPendingStatement = !inst.isPaid && inst.isAmountPending
+
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            when (value) {
+                SwipeToDismissBoxValue.StartToEnd -> {
+                    if (currentHapticsEnabled) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    val targetInst = currentItem.installment
+                    if (targetInst.isAmountPending && !targetInst.isPaid) {
+                        currentEnterStatement()
+                    } else {
+                        currentTogglePaid(!targetInst.isPaid)
+                    }
+                    false
+                }
+                SwipeToDismissBoxValue.EndToStart -> {
+                    if (!currentItem.installment.isPaid) {
+                        if (currentHapticsEnabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        currentSnooze()
+                    }
+                    false
+                }
+                SwipeToDismissBoxValue.Settled -> false
+            }
+        },
+    )
+
+    val rightLabel = when {
+        isPendingStatement -> "Ekstre Gir"
+        inst.isPaid -> "Geri Al"
+        else -> "Ödendi"
+    }
+    val rightIcon = when {
+        isPendingStatement -> Icons.Filled.Edit
+        inst.isPaid -> Icons.AutoMirrored.Filled.Undo
+        else -> Icons.Filled.CheckCircle
+    }
+
+    SwipeToDismissBox(
+        state = dismissState,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("swipeable_installment_${inst.id}"),
+        enableDismissFromStartToEnd = true,
+        enableDismissFromEndToStart = !inst.isPaid,
+        backgroundContent = {
+            val direction = dismissState.dismissDirection
+            val isStartToEnd = direction == SwipeToDismissBoxValue.StartToEnd
+            val isEndToStart = direction == SwipeToDismissBoxValue.EndToStart
+            val targetAlpha = if (isStartToEnd || isEndToStart) 1f else 0f
+            val bgAlpha by animateFloatAsState(
+                targetValue = targetAlpha,
+                label = "swipeBgAlpha",
+            )
+            val iconScale by animateFloatAsState(
+                targetValue = if (isStartToEnd || isEndToStart) 1f else 0.8f,
+                label = "swipeIconScale",
+            )
+            val bgColor = when {
+                isStartToEnd -> vade.paidContainer
+                isEndToStart -> vade.dueSoonContainer
+                else -> Color.Transparent
+            }
+            val fgColor = when {
+                isStartToEnd -> vade.paid
+                isEndToStart -> vade.dueSoon
+                else -> Color.Transparent
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = bgAlpha }
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(bgColor)
+                    .padding(horizontal = 18.dp),
+                contentAlignment = if (isEndToStart) Alignment.CenterEnd else Alignment.CenterStart,
+            ) {
+                if (isStartToEnd) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = iconScale
+                            scaleY = iconScale
+                        },
+                    ) {
+                        Icon(
+                            imageVector = rightIcon,
+                            contentDescription = rightLabel,
+                            tint = fgColor,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text(
+                            text = rightLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = fgColor,
+                            maxLines = 1,
+                        )
+                    }
+                } else if (isEndToStart) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = iconScale
+                            scaleY = iconScale
+                        },
+                    ) {
+                        Text(
+                            text = "+1 Gün Ertele",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = fgColor,
+                            maxLines = 1,
+                        )
+                        Icon(
+                            imageVector = Icons.Filled.Schedule,
+                            contentDescription = "+1 Gün Ertele",
+                            tint = fgColor,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            }
+        },
+        content = {
+            InstallmentRowCard(
+                item = item,
+                onTogglePaid = onTogglePaid,
+                onClick = onClick,
+                onEnterStatementAmount = onEnterStatementAmount,
+            )
+        },
+    )
 }
 
 @Composable
@@ -547,7 +740,7 @@ fun DebtSummaryCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.large)
-            .clickable(onClick = onClick)
+            .vadePressScale(onClick = onClick)
             .testTag("debt_card_${debt.id}"),
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -741,6 +934,11 @@ fun MonthNavigatorBar(
     modifier: Modifier = Modifier,
 ) {
     val isCurrent = yearMonth == DateUtils.currentYearMonth()
+    val motionPrefs = LocalMotionPrefs.current
+    val haptic = LocalHapticFeedback.current
+    val prevInteraction = remember { MutableInteractionSource() }
+    val nextInteraction = remember { MutableInteractionSource() }
+    val todayInteraction = remember { MutableInteractionSource() }
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
@@ -760,8 +958,16 @@ fun MonthNavigatorBar(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             IconButton(
-                onClick = onPrevious,
-                modifier = Modifier.testTag("month_prev_button"),
+                onClick = {
+                    if (motionPrefs.hapticsEnabled) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    onPrevious()
+                },
+                interactionSource = prevInteraction,
+                modifier = Modifier
+                    .vadeTapScale(prevInteraction, pressedScale = 0.88f)
+                    .testTag("month_prev_button"),
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
@@ -781,8 +987,16 @@ fun MonthNavigatorBar(
                 )
                 if (!isCurrent) {
                     TextButton(
-                        onClick = onJumpToToday,
-                        modifier = Modifier.testTag("month_today_button"),
+                        onClick = {
+                            if (motionPrefs.hapticsEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            onJumpToToday()
+                        },
+                        interactionSource = todayInteraction,
+                        modifier = Modifier
+                            .vadeTapScale(todayInteraction, pressedScale = 0.93f)
+                            .testTag("month_today_button"),
                     ) {
                         Text(
                             text = "Bu Ay",
@@ -793,8 +1007,16 @@ fun MonthNavigatorBar(
             }
 
             IconButton(
-                onClick = onNext,
-                modifier = Modifier.testTag("month_next_button"),
+                onClick = {
+                    if (motionPrefs.hapticsEnabled) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    onNext()
+                },
+                interactionSource = nextInteraction,
+                modifier = Modifier
+                    .vadeTapScale(nextInteraction, pressedScale = 0.88f)
+                    .testTag("month_next_button"),
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -874,7 +1096,7 @@ fun EnterStatementAmountDialog(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
-                            val parsed = amountText.replace(",", ".").trim().toDoubleOrNull()
+                            val parsed = DateUtils.parseTurkishDouble(amountText)
                             if (parsed == null || parsed <= 0.0) {
                                 errorText = "Lütfen geçerli bir ekstre tutarı girin."
                             } else {
@@ -891,7 +1113,7 @@ fun EnterStatementAmountDialog(
 
                     OutlinedButton(
                         onClick = {
-                            val parsed = amountText.replace(",", ".").trim().toDoubleOrNull()
+                            val parsed = DateUtils.parseTurkishDouble(amountText)
                             if (parsed == null || parsed <= 0.0) {
                                 errorText = "Lütfen geçerli bir ekstre tutarı girin."
                             } else {

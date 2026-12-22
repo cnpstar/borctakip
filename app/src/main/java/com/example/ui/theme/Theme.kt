@@ -158,11 +158,3 @@ fun VadePlanTheme(
         )
     }
 }
-
-@Composable
-fun MyApplicationTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    content: @Composable () -> Unit,
-) {
-    VadePlanTheme(darkTheme = darkTheme, content = content)
-}

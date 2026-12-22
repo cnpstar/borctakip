@@ -1,5 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <solid android:color="#114E51" />
-</shape>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="108"
+                android:endY="108"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear">
+                <item android:color="#07282B" android:offset="0" />
+                <item android:color="#0F4C50" android:offset="0.52" />
+                <item android:color="#196E72" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Subtle diagonal sheen accent -->
+    <path
+        android:fillColor="#18FFFFFF"
+        android:pathData="M0,0 L72,0 L28,108 L0,108 Z" />
+    <!-- Subtle radial glow behind shield -->
+    <path android:pathData="M54,54m-42,0a42,42 0,1 1,84 0a42,42 0,1 1,-84 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="48"
+                android:gradientRadius="42"
+                android:type="radial">
+                <item android:color="#302DD4BF" android:offset="0" />
+                <item android:color="#002DD4BF" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

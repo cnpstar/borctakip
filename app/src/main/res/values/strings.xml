@@ -1,5 +1,7 @@
 <resources>
     <string name="app_name">VadePlan</string>
+    <string name="stealth_label_calc">Hesaplarım</string>
+    <string name="stealth_label_notes">Notlarım</string>
 
     <!-- Navigation -->
     <string name="nav_home">Özet</string>

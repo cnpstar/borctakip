@@ -2,8 +2,8 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +27,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.Speed
@@ -47,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,13 +77,21 @@ import com.example.data.model.SavingsGoalEntity
 import com.example.data.model.TagUtils
 import com.example.data.model.VaultItemEntity
 import com.example.ui.VadePlanUiState
+import com.example.ui.components.AnimatedCurrencyText
+import com.example.ui.components.FinancialMilestonesCard
+import com.example.ui.components.LocalDisplayFormat
+import com.example.ui.components.LocalPrivacyMode
 import com.example.ui.components.StatusPill
 import com.example.ui.components.maskedAmount
 import com.example.ui.components.maskedCurrency
+import com.example.ui.components.vadeEntrance
+import com.example.ui.components.vadePressScale
+import com.example.ui.components.vadeTapScale
 import com.example.ui.theme.AmountBodyStyle
 import com.example.ui.theme.AmountDisplayStyle
 import com.example.ui.theme.AmountTitleStyle
 import com.example.ui.theme.LocalVadeColors
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -97,9 +108,13 @@ fun GoalsSimulatorScreen(
     onMarkAnnualExpensePaid: (AnnualExpenseEntity) -> Unit,
     onCopyVaultItem: (VaultItemEntity) -> Unit = {},
     onLinkVaultToAnnualExpense: (AnnualExpenseEntity) -> Unit = {},
+    onOpenFinancialLab: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var contributingGoal by remember { mutableStateOf<SavingsGoalEntity?>(null) }
+    var contributingGoalId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val contributingGoal = remember(contributingGoalId, uiState.savingsGoals) {
+        contributingGoalId?.let { id -> uiState.savingsGoals.firstOrNull { it.id == id } }
+    }
 
     LazyColumn(
         modifier = modifier
@@ -118,6 +133,14 @@ fun GoalsSimulatorScreen(
                 onSetExtraPayment = onSetExtraPayment,
                 onSetStrategy = onSetStrategy,
             )
+        }
+
+        item(key = "financial_lab_entry_card") {
+            FinancialLabEntryCard(onClick = onOpenFinancialLab)
+        }
+
+        item(key = "goals_milestones_card") {
+            FinancialMilestonesCard(summary = uiState.milestones)
         }
 
         // Annual & Periodic Surprise Expenses + Monthly Reserve Section
@@ -269,7 +292,7 @@ fun GoalsSimulatorScreen(
                     goal = goal,
                     fx = uiState.exchangeRateState,
                     onClick = { onEditGoal(goal) },
-                    onQuickContribute = { contributingGoal = goal },
+                    onQuickContribute = { contributingGoalId = goal.id },
                 )
             }
         }
@@ -278,10 +301,10 @@ fun GoalsSimulatorScreen(
     contributingGoal?.let { goal ->
         GoalContributionDialog(
             goal = goal,
-            onDismiss = { contributingGoal = null },
+            onDismiss = { contributingGoalId = null },
             onConfirm = { delta ->
                 onContributeGoal(goal, delta)
-                contributingGoal = null
+                contributingGoalId = null
             },
         )
     }
@@ -298,6 +321,7 @@ private fun DebtFreeCountdownCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .vadeEntrance(0)
             .clip(MaterialTheme.shapes.extraLarge)
             .background(gradient)
             .drawBehind {
@@ -463,11 +487,15 @@ private fun PayoffSimulatorCard(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     PayoffStrategy.entries.forEach { strat ->
+                        val chipInteraction = remember { MutableInteractionSource() }
                         FilterChip(
                             selected = sim.strategy == strat,
                             onClick = { onSetStrategy(strat) },
                             label = { Text(strat.titleTr) },
-                            modifier = Modifier.testTag("sim_strategy_${strat.name.lowercase()}"),
+                            interactionSource = chipInteraction,
+                            modifier = Modifier
+                                .vadeTapScale(chipInteraction)
+                                .testTag("sim_strategy_${strat.name.lowercase(Locale.US)}"),
                         )
                     }
                 }
@@ -487,13 +515,24 @@ private fun PayoffSimulatorCard(
                         text = "Aylık Ekstra Ödeme",
                         style = MaterialTheme.typography.labelLarge,
                     )
-                    Text(
-                        text = "+${maskedCurrency(sim.monthlyExtraPayment, showDecimals = false)}",
-                        style = AmountTitleStyle,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.testTag("sim_extra_amount_text"),
-                    )
+                    val isPrivacy = LocalDisplayFormat.current.privacyMode || LocalPrivacyMode.current
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (!isPrivacy && sim.monthlyExtraPayment > 0.0) {
+                            Text(
+                                text = "+",
+                                style = AmountTitleStyle,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        AnimatedCurrencyText(
+                            amount = sim.monthlyExtraPayment,
+                            style = AmountTitleStyle,
+                            color = MaterialTheme.colorScheme.primary,
+                            showDecimals = false,
+                            modifier = Modifier.testTag("sim_extra_amount_text"),
+                        )
+                    }
                 }
 
                 Slider(
@@ -596,12 +635,23 @@ private fun PayoffSimulatorCard(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                Text(
-                                    text = "+${maskedCurrency(sim.estimatedInterestSaved, showDecimals = false)}",
-                                    style = AmountBodyStyle,
-                                    fontWeight = FontWeight.Bold,
-                                    color = vade.paid,
-                                )
+                                val isPrivacy = LocalDisplayFormat.current.privacyMode || LocalPrivacyMode.current
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (!isPrivacy) {
+                                        Text(
+                                            text = "+",
+                                            style = AmountBodyStyle,
+                                            fontWeight = FontWeight.Bold,
+                                            color = vade.paid,
+                                        )
+                                    }
+                                    AnimatedCurrencyText(
+                                        amount = sim.estimatedInterestSaved,
+                                        style = AmountBodyStyle,
+                                        color = vade.paid,
+                                        showDecimals = false,
+                                    )
+                                }
                             }
                         }
                     }
@@ -665,6 +715,72 @@ private fun PayoffSimulatorCard(
 }
 
 @Composable
+private fun FinancialLabEntryCard(
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.extraLarge)
+            .vadePressScale(onClick = onClick)
+            .testTag("goals_financial_lab_card"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f),
+                    shape = MaterialTheme.shapes.extraLarge,
+                )
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.secondaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Calculate,
+                    contentDescription = "Finansal Laboratuvar",
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "Finansal Laboratuvar",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "Refinansman Kârlılığı • Kart Asgari Tuzağı • Erken Kapatma",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = Icons.Filled.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.secondary,
+            )
+        }
+    }
+}
+
+@Composable
 private fun SavingsGoalCard(
     goal: SavingsGoalEntity,
     fx: ExchangeRateState,
@@ -687,7 +803,7 @@ private fun SavingsGoalCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.large)
-            .clickable(onClick = onClick)
+            .vadePressScale(onClick = onClick)
             .testTag("savings_goal_card_${goal.id}"),
     ) {
         Column(
@@ -898,13 +1014,21 @@ private fun AnnualReserveSummaryCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Text(
-                            text = "${maskedCurrency(monthlyReserve, showDecimals = false)} / ay",
-                            style = AmountTitleStyle,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.testTag("annual_monthly_reserve_text"),
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            AnimatedCurrencyText(
+                                amount = monthlyReserve,
+                                style = AmountTitleStyle,
+                                color = MaterialTheme.colorScheme.tertiary,
+                                showDecimals = false,
+                                modifier = Modifier.testTag("annual_monthly_reserve_text"),
+                            )
+                            Text(
+                                text = " / ay",
+                                style = AmountTitleStyle,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.tertiary,
+                            )
+                        }
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
@@ -912,11 +1036,11 @@ private fun AnnualReserveSummaryCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Text(
-                            text = maskedCurrency(yearlyTotal, showDecimals = false),
+                        AnimatedCurrencyText(
+                            amount = yearlyTotal,
                             style = AmountBodyStyle,
-                            fontWeight = FontWeight.Bold,
                             color = vade.dueSoon,
+                            showDecimals = false,
                         )
                     }
                 }
@@ -954,7 +1078,7 @@ private fun AnnualExpenseRowCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.large)
-            .clickable(onClick = onClick)
+            .vadePressScale(onClick = onClick)
             .testTag("annual_expense_card_${expense.id}"),
     ) {
         Column(
@@ -1075,7 +1199,7 @@ private fun AnnualExpenseRowCard(
                 }
             }
 
-            if (showVaultModule && (linkedVaultItems.isNotEmpty() || true)) {
+            if (showVaultModule) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     modifier = Modifier

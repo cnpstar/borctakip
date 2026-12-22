@@ -7,15 +7,21 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Science
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -34,6 +40,7 @@ import com.example.data.model.StartupDestination
 import com.example.ui.VadePlanUiState
 import com.example.ui.screens.FinanceSegment
 import com.example.ui.theme.LocalVadeSpacing
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -69,7 +76,7 @@ fun SettingsHomeModulesSection(
                             onClick = { callbacks.onSelectStartupDestination(dest) },
                             enabled = !isHiddenModule,
                             label = { Text(dest.labelTr) },
-                            modifier = Modifier.testTag("settings_startup_${dest.name.lowercase()}"),
+                            modifier = Modifier.testTag("settings_startup_${dest.name.lowercase(Locale.US)}"),
                         )
                     }
                 }
@@ -94,7 +101,7 @@ fun SettingsHomeModulesSection(
                             onClick = { callbacks.onSelectDefaultFinanceSegment(seg.name) },
                             enabled = enabled,
                             label = { Text(seg.labelTr) },
-                            modifier = Modifier.testTag("settings_default_seg_${seg.name.lowercase()}"),
+                            modifier = Modifier.testTag("settings_default_seg_${seg.name.lowercase(Locale.US)}"),
                         )
                     }
                 }
@@ -120,7 +127,7 @@ fun SettingsHomeModulesSection(
                                     color = MaterialTheme.colorScheme.outlineVariant,
                                     shape = RoundedCornerShape(14.dp),
                                 )
-                                .testTag("settings_widget_row_${config.id.name.lowercase()}"),
+                                .testTag("settings_widget_row_${config.id.name.lowercase(Locale.US)}"),
                         ) {
                             Row(
                                 modifier = Modifier
@@ -145,7 +152,7 @@ fun SettingsHomeModulesSection(
                                 IconButton(
                                     onClick = { callbacks.onMoveHomeWidget(config.id, -1) },
                                     enabled = !isFirst,
-                                    modifier = Modifier.testTag("widget_up_${config.id.name.lowercase()}"),
+                                    modifier = Modifier.testTag("widget_up_${config.id.name.lowercase(Locale.US)}"),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.ArrowUpward,
@@ -156,7 +163,7 @@ fun SettingsHomeModulesSection(
                                 IconButton(
                                     onClick = { callbacks.onMoveHomeWidget(config.id, 1) },
                                     enabled = !isLast,
-                                    modifier = Modifier.testTag("widget_down_${config.id.name.lowercase()}"),
+                                    modifier = Modifier.testTag("widget_down_${config.id.name.lowercase(Locale.US)}"),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.ArrowDownward,
@@ -167,7 +174,7 @@ fun SettingsHomeModulesSection(
                                 Switch(
                                     checked = config.visible,
                                     onCheckedChange = { callbacks.onToggleHomeWidget(config.id, it) },
-                                    modifier = Modifier.testTag("widget_toggle_${config.id.name.lowercase()}"),
+                                    modifier = Modifier.testTag("widget_toggle_${config.id.name.lowercase(Locale.US)}"),
                                 )
                             }
                         }
@@ -200,8 +207,13 @@ fun SettingsHomeModulesSection(
                 )
                 ModuleToggleRow(
                     title = "Hisse Senedi Portföyleri (BIST & Yabancı)",
-                    subtitle = "Varlıklar ekranındaki çoklu hisse portföyü, temettü ve grafik modülü",
-                    checked = modules.showStockPortfolios,
+                    subtitle = if (modules.showSavingsAssets) {
+                        "Varlıklar ekranındaki çoklu hisse portföyü, temettü ve grafik modülü"
+                    } else {
+                        "Bu modülü açmak için önce Varlıklar modülünü etkinleştirin"
+                    },
+                    checked = modules.showStockPortfolios && modules.showSavingsAssets,
+                    enabled = modules.showSavingsAssets,
                     testTag = "module_toggle_stocks",
                     onCheckedChange = { callbacks.onUpdateModuleVisibility(modules.copy(showStockPortfolios = it)) },
                 )
@@ -235,6 +247,65 @@ fun SettingsHomeModulesSection(
                 )
             }
         }
+
+        item(key = "onboarding_demo_card") {
+            val isDemoActive = uiState.extendedPreferences.demoModeActive
+            SettingsSectionCard(
+                title = "Başlangıç Rehberi & Demo Modu",
+                subtitle = if (isDemoActive) {
+                    "Şu anda örnek demo portföyü aktif. Gerçek verilerinize dönmek için demo kayıtlarını temizleyebilirsiniz."
+                } else {
+                    "Tanıtım turunu yeniden izleyin veya uygulamayı keşfetmek için gerçekçi örnek portföyü yükleyin."
+                },
+            ) {
+                OutlinedButton(
+                    onClick = callbacks.onReplayOnboarding,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_replay_onboarding_btn"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Karşılama Rehberini Tekrar Aç")
+                }
+
+                if (isDemoActive) {
+                    Button(
+                        onClick = { callbacks.onToggleDemoPortfolio(false) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_toggle_demo_btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Science,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Demo Verilerini Kaldır (Gerçek Mod)")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { callbacks.onToggleDemoPortfolio(true) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_toggle_demo_btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Science,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Örnek Portföyü Yükle (Demo)")
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -244,6 +315,7 @@ private fun ModuleToggleRow(
     subtitle: String,
     checked: Boolean,
     testTag: String,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
@@ -256,6 +328,8 @@ private fun ModuleToggleRow(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
                 text = subtitle,
@@ -265,6 +339,7 @@ private fun ModuleToggleRow(
         }
         Switch(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = onCheckedChange,
             modifier = Modifier.testTag(testTag),
         )

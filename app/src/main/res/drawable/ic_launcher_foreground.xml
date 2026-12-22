@@ -1,8 +1,58 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/img_app_icon_src_1797535004363"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer crisp shield silhouette -->
+    <path
+        android:pathData="M54,23 C65,27.2 74,28.5 79,29.3 L79,51 C79,66.2 68.4,77.6 54,84 C39.6,77.6 29,66.2 29,51 L29,29.3 C34,28.5 43,27.2 54,23 Z"
+        android:strokeWidth="3.2">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="79"
+                android:endY="84"
+                android:startX="29"
+                android:startY="23"
+                android:type="linear">
+                <item android:color="#19FFFFFF" android:offset="0" />
+                <item android:color="#0A10B981" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="79"
+                android:endY="84"
+                android:startX="29"
+                android:startY="23"
+                android:type="linear">
+                <item android:color="#FFFDF5" android:offset="0" />
+                <item android:color="#F5C451" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Bold stylized V / Checkmark emblem -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M39.5,47.5 L51.5,64.5 L69.5,39.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="7.5">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="70"
+                android:endY="39"
+                android:startX="39"
+                android:startY="65"
+                android:type="linear">
+                <item android:color="#34D399" android:offset="0" />
+                <item android:color="#FDE68A" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Golden coin / precision spark dot -->
+    <path
+        android:fillColor="#F5C451"
+        android:pathData="M71.5,33 m-4.2,0 a4.2,4.2 0,1 1,8.4 0 a4.2,4.2 0,1 1,-8.4 0" />
+</vector>

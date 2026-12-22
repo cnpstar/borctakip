@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Luxury hexagonal vault frame -->
+    <path
+        android:fillColor="#14F5C451"
+        android:pathData="M54,23 L78,37 L78,71 L54,85 L30,71 L30,37 Z"
+        android:strokeWidth="3">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="78"
+                android:endY="85"
+                android:startX="30"
+                android:startY="23"
+                android:type="linear">
+                <item android:color="#FDE68A" android:offset="0" />
+                <item android:color="#D99B26" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Crisp golden V checkmark -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M40.5,48.5 L51.5,64 L68.5,40.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="7.2">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="69"
+                android:endY="40"
+                android:startX="40"
+                android:startY="64"
+                android:type="linear">
+                <item android:color="#F5C451" android:offset="0" />
+                <item android:color="#FFFBEB" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

@@ -33,18 +33,16 @@
 -keep class com.example.notifications.WeeklyDigestWorker { *; }
 -keep class com.example.notifications.PaymentActionReceiver { *; }
 
-# App Widget Provider, Application & Security
+# App Widget Provider & Application
 -keep class com.example.VadePlanApplication { *; }
 -keep class com.example.widget.VadePlanWidgetProvider { *; }
--keep class com.example.security.** { *; }
 
 # DataStore & Preferences Protobuf
 -keepclassmembers class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite {
     <fields>;
 }
 
-# Network & JSON models
--keep class com.example.data.network.** { *; }
+# OkHttp / TLS optional dependencies
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn javax.annotation.**

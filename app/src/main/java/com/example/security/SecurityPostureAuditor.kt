@@ -144,7 +144,7 @@ object SecurityPostureAuditor {
 
         val score = checks.sumOf { it.points }.coerceIn(0, 100)
         val grade = when {
-            hasIntegrityWarning && score < 80 -> "Dikkat — Ortam Uyarısı"
+            hasIntegrityWarning -> "Dikkat — Ortam Uyarısı"
             score >= 85 -> "Banka Seviyesi"
             score >= 65 -> "Güçlü"
             score >= 40 -> "Orta"

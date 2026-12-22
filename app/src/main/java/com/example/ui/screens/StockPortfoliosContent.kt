@@ -2,8 +2,8 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,12 +65,17 @@ import com.example.data.model.PortfolioColor
 import com.example.data.model.StockCurrency
 import com.example.data.model.StockPortfolioEntity
 import com.example.ui.VadePlanUiState
+import com.example.ui.components.DisplayFormatters
+import com.example.ui.components.LocalDisplayFormat
 import com.example.ui.components.LocalPrivacyMode
 import com.example.ui.components.PortfolioAllocationDonutCard
 import com.example.ui.components.PortfolioPerformanceAndIncomeCard
 import com.example.ui.components.SecondaryCurrencyTag
 import com.example.ui.components.StatusPill
+import com.example.ui.components.VadeDisplayFormat
 import com.example.ui.components.maskedCurrency
+import com.example.ui.components.vadePressScale
+import com.example.ui.components.vadeTapScale
 import com.example.ui.theme.AmountBodyStyle
 import com.example.ui.theme.AmountDisplayStyle
 import com.example.ui.theme.AmountTitleStyle
@@ -210,15 +216,18 @@ fun AssetsSubTabSwitcher(
         AssetsSubTab.entries.forEach { tab ->
             val selected = activeSubTab == tab
             val count = if (tab == AssetsSubTab.METALS_FX) metalsCount else stocksCount
+            val subTabInteraction = remember { MutableInteractionSource() }
             Surface(
                 onClick = { onSelectSubTab(tab) },
+                interactionSource = subTabInteraction,
                 shape = MaterialTheme.shapes.medium,
                 color = if (selected) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
-                    .testTag("assets_subtab_${tab.name.lowercase()}"),
+                    .vadeTapScale(subTabInteraction)
+                    .testTag("assets_subtab_${tab.name.lowercase(Locale.US)}"),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
@@ -297,15 +306,20 @@ fun LazyListScope.stockPortfoliosSectionItems(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val allPortfolioInteraction = remember { MutableInteractionSource() }
             FilterChip(
                 selected = selectedPortfolioId == null,
                 onClick = { onSelectPortfolio(null) },
                 label = { Text("Tüm Portföyler (${uiState.allStocksSummary.openHoldingCount})") },
-                modifier = Modifier.testTag("stock_portfolio_chip_all"),
+                interactionSource = allPortfolioInteraction,
+                modifier = Modifier
+                    .vadeTapScale(allPortfolioInteraction)
+                    .testTag("stock_portfolio_chip_all"),
             )
             uiState.stockPortfolios.forEach { portfolio ->
                 val isSelected = selectedPortfolioId == portfolio.id
                 val swatch = Color(PortfolioColor.fromKeySafe(portfolio.colorKey).lightHex)
+                val chipInteraction = remember { MutableInteractionSource() }
                 FilterChip(
                     selected = isSelected,
                     onClick = { onSelectPortfolio(portfolio.id) },
@@ -332,9 +346,13 @@ fun LazyListScope.stockPortfoliosSectionItems(
                         }
                     } else null,
                     label = { Text(portfolio.name) },
-                    modifier = Modifier.testTag("stock_portfolio_chip_${portfolio.id}"),
+                    interactionSource = chipInteraction,
+                    modifier = Modifier
+                        .vadeTapScale(chipInteraction)
+                        .testTag("stock_portfolio_chip_${portfolio.id}"),
                 )
             }
+            val addPortfolioInteraction = remember { MutableInteractionSource() }
             FilterChip(
                 selected = false,
                 onClick = onAddPortfolio,
@@ -342,7 +360,10 @@ fun LazyListScope.stockPortfoliosSectionItems(
                     Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 },
                 label = { Text("Yeni Portföy") },
-                modifier = Modifier.testTag("stock_add_portfolio_chip"),
+                interactionSource = addPortfolioInteraction,
+                modifier = Modifier
+                    .vadeTapScale(addPortfolioInteraction)
+                    .testTag("stock_add_portfolio_chip"),
             )
         }
     }
@@ -482,7 +503,9 @@ private fun StockPortfolioHeaderCard(
     onEditPortfolio: (() -> Unit)?,
 ) {
     val vade = LocalVadeColors.current
-    val privacyMode = LocalPrivacyMode.current
+    val displayFormat = LocalDisplayFormat.current
+    val privacyMode = displayFormat.privacyMode || LocalPrivacyMode.current
+    val updatedFmt = remember { SimpleDateFormat("dd MMM HH:mm", Locale.forLanguageTag("tr-TR")) }
     val accent = portfolio?.let { Color(PortfolioColor.fromKeySafe(it.colorKey).lightHex) }
         ?: MaterialTheme.colorScheme.primary
     val usdEquiv = fx.usdToTry?.takeIf { it > 0.0 }?.let { summary.totalMarketValueTry / it }
@@ -578,8 +601,11 @@ private fun StockPortfolioHeaderCard(
                     )
                     if (summary.hasForeignHoldings && usdEquiv != null) {
                         Text(
-                            text = if (privacyMode) "≈ •••• USD"
-                            else "≈ $${String.format(Locale.forLanguageTag("tr-TR"), "%,.2f", usdEquiv)} USD",
+                            text = if (privacyMode) {
+                                "≈ ${DisplayFormatters.formatMaskedPrefixValue(displayFormat.privacyMaskStyle, "$")}"
+                            } else {
+                                "≈ $${String.format(Locale.forLanguageTag("tr-TR"), "%,.2f", usdEquiv)} USD"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -590,18 +616,23 @@ private fun StockPortfolioHeaderCard(
                     val dailyColor = if (dailyUp) vade.paid else vade.overdue
                     val sign = if (dailyUp) "+" else ""
                     StatusPill(
-                        text = if (privacyMode) "Günlük ••••"
-                        else "Günlük $sign${String.format(Locale.forLanguageTag("tr-TR"), "%.2f", summary.dailyChangePercent)}%",
+                        text = if (privacyMode) {
+                            "Günlük ${DisplayFormatters.formatMaskedValue(displayFormat.privacyMaskStyle, "")}"
+                        } else {
+                            "Günlük $sign${String.format(Locale.forLanguageTag("tr-TR"), "%.2f", summary.dailyChangePercent)}%"
+                        },
                         containerColor = if (dailyUp) vade.paidContainer else vade.overdueContainer,
                         contentColor = dailyColor,
                     )
                 }
             }
 
-            val updatedText = lastUpdatedMillis?.let { millis ->
-                val fmt = SimpleDateFormat("dd MMM HH:mm", Locale.forLanguageTag("tr-TR"))
-                "Son güncelleme: ${fmt.format(Date(millis))} • 15 dk gecikmeli olabilir"
-            } ?: "Fiyatları çekmek için yenile simgesine dokunun • 15 dk gecikmeli olabilir"
+            val validLastUpdated = lastUpdatedMillis?.takeIf { it > 0L }
+            val updatedText = remember(validLastUpdated) {
+                validLastUpdated?.let { millis ->
+                    "Son güncelleme: ${updatedFmt.format(Date(millis))} • 15 dk gecikmeli olabilir"
+                } ?: "Fiyatları çekmek için yenile simgesine dokunun • 15 dk gecikmeli olabilir"
+            }
 
             Text(
                 text = updatedText,
@@ -615,7 +646,9 @@ private fun StockPortfolioHeaderCard(
 @Composable
 private fun StockPortfolioMetricsGridCard(summary: PortfolioSummary) {
     val vade = LocalVadeColors.current
-    val privacyMode = LocalPrivacyMode.current
+    val displayFormat = LocalDisplayFormat.current
+    val privacyMode = displayFormat.privacyMode || LocalPrivacyMode.current
+    val maskedBare = DisplayFormatters.formatMaskedValue(displayFormat.privacyMaskStyle, "")
     val openUp = summary.totalUnrealizedPnLTry >= 0.0
     val realUp = summary.totalRealizedPnLTry >= 0.0
     val totUp = summary.totalReturnPercent >= 0.0
@@ -662,8 +695,8 @@ private fun StockPortfolioMetricsGridCard(summary: PortfolioSummary) {
                 val realSign = if (realUp) "+" else ""
                 MetricTile(
                     label = "Kâr / Zarar (Açık)",
-                    value = if (privacyMode) "••••" else "$openSign${DateUtils.formatCurrency(summary.totalUnrealizedPnLTry, false)}",
-                    subtitle = "Realize K/Z: ${if (privacyMode) "••••" else "$realSign${DateUtils.formatCurrency(summary.totalRealizedPnLTry, false)}"}",
+                    value = if (privacyMode) maskedBare else "$openSign${DateUtils.formatCurrency(summary.totalUnrealizedPnLTry, false)}",
+                    subtitle = "Realize K/Z: ${if (privacyMode) maskedBare else "$realSign${DateUtils.formatCurrency(summary.totalRealizedPnLTry, false)}"}",
                     valueColor = if (openUp) vade.paid else vade.overdue,
                     modifier = Modifier.weight(1f),
                 )
@@ -671,8 +704,8 @@ private fun StockPortfolioMetricsGridCard(summary: PortfolioSummary) {
                 val totSign = if (totUp) "+" else ""
                 MetricTile(
                     label = "Toplam Getiri %",
-                    value = if (privacyMode) "••••" else "$totSign${String.format(Locale.forLanguageTag("tr-TR"), "%.1f", summary.totalReturnPercent)}%",
-                    subtitle = "Fiyat getirisi: ${if (privacyMode) "••••" else "$priceSign${String.format(Locale.forLanguageTag("tr-TR"), "%.1f", summary.totalUnrealizedPnLPercent)}%"} (Temettü dahil)",
+                    value = if (privacyMode) maskedBare else "$totSign${String.format(Locale.forLanguageTag("tr-TR"), "%.1f", summary.totalReturnPercent)}%",
+                    subtitle = "Fiyat getirisi: ${if (privacyMode) maskedBare else "$priceSign${String.format(Locale.forLanguageTag("tr-TR"), "%.1f", summary.totalUnrealizedPnLPercent)}%"} (Temettü dahil)",
                     valueColor = if (totUp) vade.paid else vade.overdue,
                     modifier = Modifier.weight(1f),
                 )
@@ -767,17 +800,22 @@ private fun StockHoldingRowCard(
     onClick: () -> Unit,
 ) {
     val vade = LocalVadeColors.current
-    val privacyMode = LocalPrivacyMode.current
+    val displayFormat = LocalDisplayFormat.current
+    val privacyMode = displayFormat.privacyMode || LocalPrivacyMode.current
+    val maskedBare = DisplayFormatters.formatMaskedValue(displayFormat.privacyMaskStyle, "")
     val pnlUp = holding.unrealizedPnLNative >= 0.0
     val pnlColor = if (pnlUp) vade.paid else vade.overdue
     val dailyUp = holding.dailyChangePercent >= 0.0
+    val rowInteraction = remember { MutableInteractionSource() }
 
     Surface(
         onClick = onClick,
+        interactionSource = rowInteraction,
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
             .fillMaxWidth()
+            .vadeTapScale(rowInteraction, pressedScale = 0.98f)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
             .testTag("stock_holding_card_${holding.displayCode}"),
     ) {
@@ -833,7 +871,7 @@ private fun StockHoldingRowCard(
                     )
                     val sign = if (pnlUp) "+" else ""
                     Text(
-                        text = if (privacyMode) "••••" else "$sign${formatStockNative(holding.unrealizedPnLNative, holding.currency)} ($sign${String.format(Locale.forLanguageTag("tr-TR"), "%.1f", holding.unrealizedPnLPercent)}%)",
+                        text = if (privacyMode) maskedBare else "$sign${formatStockNative(holding.unrealizedPnLNative, holding.currency)} ($sign${String.format(Locale.forLanguageTag("tr-TR"), "%.1f", holding.unrealizedPnLPercent)}%)",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = pnlColor,
@@ -847,7 +885,7 @@ private fun StockHoldingRowCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "${formatSharesLabel(holding.currentShares)} lot · Ort: ${formatStockNative(holding.splitAdjustedAvgCost, holding.currency)}",
+                    text = "${formatSharesMasked(holding.currentShares, displayFormat, privacyMode)} lot · Ort: ${formatStockNativeMasked(holding.splitAdjustedAvgCost, holding.currency, displayFormat, privacyMode)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -856,7 +894,7 @@ private fun StockHoldingRowCard(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = formatStockNative(holding.currentPrice, holding.currency),
+                        text = formatStockNativeMasked(holding.currentPrice, holding.currency, displayFormat, privacyMode),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -868,7 +906,7 @@ private fun StockHoldingRowCard(
                         modifier = Modifier.size(14.dp),
                     )
                     Text(
-                        text = "$dSign${String.format(Locale.forLanguageTag("tr-TR"), "%.2f", holding.dailyChangePercent)}%",
+                        text = if (privacyMode) maskedBare else "$dSign${String.format(Locale.forLanguageTag("tr-TR"), "%.2f", holding.dailyChangePercent)}%",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (dailyUp) vade.paid else vade.overdue,
                     )
@@ -881,7 +919,7 @@ private fun StockHoldingRowCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     StatusPill(
-                        text = "Temettü: ${if (privacyMode) "••••" else formatStockNative(holding.totalDividends, holding.currency)}",
+                        text = "Temettü: ${formatStockNativeMasked(holding.totalDividends, holding.currency, displayFormat, privacyMode)}",
                         containerColor = vade.paidContainer.copy(alpha = 0.7f),
                         contentColor = vade.paid,
                     )
@@ -905,7 +943,9 @@ private fun ClosedPositionsCollapsibleSection(
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val vade = LocalVadeColors.current
-    val privacyMode = LocalPrivacyMode.current
+    val displayFormat = LocalDisplayFormat.current
+    val privacyMode = displayFormat.privacyMode || LocalPrivacyMode.current
+    val maskedBare = DisplayFormatters.formatMaskedValue(displayFormat.privacyMaskStyle, "")
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -923,7 +963,7 @@ private fun ClosedPositionsCollapsibleSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .clickable { expanded = !expanded }
+                    .vadePressScale { expanded = !expanded }
                     .testTag("stock_closed_positions_toggle"),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
@@ -949,7 +989,7 @@ private fun ClosedPositionsCollapsibleSection(
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
                             .clip(MaterialTheme.shapes.small)
-                            .clickable { onOpenDetail(h.symbol) }
+                            .vadePressScale { onOpenDetail(h.symbol) }
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
@@ -963,14 +1003,14 @@ private fun ClosedPositionsCollapsibleSection(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "Temettü: ${if (privacyMode) "••••" else formatStockNative(h.totalDividends, h.currency)}",
+                                text = "Temettü: ${formatStockNativeMasked(h.totalDividends, h.currency, displayFormat, privacyMode)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         val sign = if (realUp) "+" else ""
                         Text(
-                            text = if (privacyMode) "••••" else "$sign${formatStockNative(h.realizedPnL, h.currency)}",
+                            text = if (privacyMode) maskedBare else "$sign${formatStockNative(h.realizedPnL, h.currency)}",
                             style = AmountBodyStyle,
                             fontWeight = FontWeight.SemiBold,
                             color = if (realUp) vade.paid else vade.overdue,
@@ -1074,6 +1114,34 @@ fun StockLegalDisclaimerCard(modifier: Modifier = Modifier) {
             )
         }
     }
+}
+
+internal fun formatStockNativeMasked(
+    amount: Double,
+    currency: StockCurrency,
+    format: VadeDisplayFormat,
+    privacyOverride: Boolean = false,
+): String {
+    if (format.privacyMode || privacyOverride) {
+        val prefix = when (currency) {
+            StockCurrency.TRY -> "₺"
+            StockCurrency.USD -> "$"
+            StockCurrency.EUR -> "€"
+        }
+        return DisplayFormatters.formatMaskedPrefixValue(format.privacyMaskStyle, prefix)
+    }
+    return formatStockNative(amount, currency)
+}
+
+internal fun formatSharesMasked(
+    shares: Double,
+    format: VadeDisplayFormat,
+    privacyOverride: Boolean = false,
+): String {
+    if (format.privacyMode || privacyOverride) {
+        return DisplayFormatters.formatMaskedValue(format.privacyMaskStyle, "")
+    }
+    return formatSharesLabel(shares)
 }
 
 internal fun formatStockNative(amount: Double, currency: StockCurrency): String {

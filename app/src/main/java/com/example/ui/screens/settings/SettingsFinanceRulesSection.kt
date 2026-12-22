@@ -39,8 +39,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +59,7 @@ import com.example.data.model.KkdfDefaultMode
 import com.example.ui.VadePlanUiState
 import com.example.ui.theme.LocalVadeColors
 import com.example.ui.theme.LocalVadeSpacing
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -69,9 +72,12 @@ fun SettingsFinanceRulesSection(
     val vade = LocalVadeColors.current
     val spacing = LocalVadeSpacing.current
 
-    var newTagName by remember { mutableStateOf("") }
-    var newTagColor by remember { mutableStateOf(CustomTagColor.TEAL) }
-    var newInstitutionName by remember { mutableStateOf("") }
+    var newTagName by rememberSaveable { mutableStateOf("") }
+    var newTagColorName by rememberSaveable { mutableStateOf(CustomTagColor.TEAL.name) }
+    val newTagColor = remember(newTagColorName) {
+        CustomTagColor.entries.firstOrNull { it.name == newTagColorName } ?: CustomTagColor.TEAL
+    }
+    var newInstitutionName by rememberSaveable { mutableStateOf("") }
 
     LazyColumn(
         modifier = Modifier
@@ -94,7 +100,7 @@ fun SettingsFinanceRulesSection(
                             selected = pers.billingCycleMode == mode,
                             onClick = { callbacks.onSelectBillingCycleMode(mode) },
                             label = { Text(mode.labelTr) },
-                            modifier = Modifier.testTag("settings_cycle_${mode.name.lowercase()}"),
+                            modifier = Modifier.testTag("settings_cycle_${mode.name.lowercase(Locale.US)}"),
                         )
                     }
                 }
@@ -141,8 +147,12 @@ fun SettingsFinanceRulesSection(
                 title = "Kişisel Borç / Gelir (DTI) Uyarı Eşikleri",
                 subtitle = "Finansal Sağlık Skoru ve Raporlar'daki uyarı renkleri bu eşiklere göre belirlenir.",
             ) {
-                val warn = pers.dtiWarningPercent
-                val crit = pers.dtiCriticalPercent
+                var warnDraft by remember(pers.dtiWarningPercent) { mutableFloatStateOf(pers.dtiWarningPercent.toFloat()) }
+                var critDraft by remember(pers.dtiCriticalPercent) { mutableFloatStateOf(pers.dtiCriticalPercent.toFloat()) }
+
+                val warn = ((warnDraft / 5f).roundToInt() * 5).coerceIn(20, 65)
+                val minCrit = (warn + 10).coerceAtMost(90)
+                val crit = ((critDraft / 5f).roundToInt() * 5).coerceIn(minCrit, 90)
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -160,11 +170,21 @@ fun SettingsFinanceRulesSection(
                     )
                 }
                 Slider(
-                    value = warn.toFloat(),
+                    value = warnDraft,
                     onValueChange = { raw ->
-                        val nextWarn = ((raw / 5f).roundToInt() * 5).coerceIn(20, 65)
-                        val nextCrit = crit.coerceAtLeast(nextWarn + 10)
-                        callbacks.onUpdateDtiThresholds(nextWarn, nextCrit)
+                        warnDraft = raw.coerceIn(20f, 65f)
+                        val nextMinCrit = (((warnDraft / 5f).roundToInt() * 5).coerceIn(20, 65) + 10).coerceAtMost(90)
+                        if (critDraft < nextMinCrit.toFloat()) {
+                            critDraft = nextMinCrit.toFloat()
+                        }
+                    },
+                    onValueChangeFinished = {
+                        val finalWarn = ((warnDraft / 5f).roundToInt() * 5).coerceIn(20, 65)
+                        val finalMinCrit = (finalWarn + 10).coerceAtMost(90)
+                        val finalCrit = ((critDraft / 5f).roundToInt() * 5).coerceIn(finalMinCrit, 90)
+                        warnDraft = finalWarn.toFloat()
+                        critDraft = finalCrit.toFloat()
+                        callbacks.onUpdateDtiThresholds(finalWarn, finalCrit)
                     },
                     valueRange = 20f..65f,
                     modifier = Modifier.testTag("settings_dti_warning_slider"),
@@ -186,13 +206,18 @@ fun SettingsFinanceRulesSection(
                     )
                 }
                 Slider(
-                    value = crit.toFloat(),
+                    value = critDraft.coerceIn(minCrit.toFloat(), 90f),
                     onValueChange = { raw ->
-                        val minCrit = (warn + 10).coerceAtMost(90)
-                        val nextCrit = ((raw / 5f).roundToInt() * 5).coerceIn(minCrit, 90)
-                        callbacks.onUpdateDtiThresholds(warn, nextCrit)
+                        critDraft = raw.coerceIn(minCrit.toFloat(), 90f)
                     },
-                    valueRange = (warn + 10).coerceAtMost(90).toFloat()..90f,
+                    onValueChangeFinished = {
+                        val finalWarn = ((warnDraft / 5f).roundToInt() * 5).coerceIn(20, 65)
+                        val finalMinCrit = (finalWarn + 10).coerceAtMost(90)
+                        val finalCrit = ((critDraft / 5f).roundToInt() * 5).coerceIn(finalMinCrit, 90)
+                        critDraft = finalCrit.toFloat()
+                        callbacks.onUpdateDtiThresholds(finalWarn, finalCrit)
+                    },
+                    valueRange = minCrit.toFloat()..90f,
                     modifier = Modifier.testTag("settings_dti_critical_slider"),
                 )
             }
@@ -217,7 +242,7 @@ fun SettingsFinanceRulesSection(
                             selected = pers.defaultSimulatorStrategy == strat,
                             onClick = { callbacks.onSelectDefaultSimulatorStrategy(strat) },
                             label = { Text(strat.titleTr) },
-                            modifier = Modifier.testTag("settings_sim_strat_${strat.name.lowercase()}"),
+                            modifier = Modifier.testTag("settings_sim_strat_${strat.name.lowercase(Locale.US)}"),
                         )
                     }
                 }
@@ -236,7 +261,7 @@ fun SettingsFinanceRulesSection(
                             selected = pers.defaultDebtCategory == cat,
                             onClick = { callbacks.onSelectDefaultDebtCategory(cat) },
                             label = { Text(cat.shortTitleTr) },
-                            modifier = Modifier.testTag("settings_default_cat_${cat.name.lowercase()}"),
+                            modifier = Modifier.testTag("settings_default_cat_${cat.name.lowercase(Locale.US)}"),
                         )
                     }
                 }
@@ -255,7 +280,7 @@ fun SettingsFinanceRulesSection(
                             selected = pers.kkdfDefaultMode == mode,
                             onClick = { callbacks.onSelectKkdfDefaultMode(mode) },
                             label = { Text(mode.labelTr) },
-                            modifier = Modifier.testTag("settings_kkdf_${mode.name.lowercase()}"),
+                            modifier = Modifier.testTag("settings_kkdf_${mode.name.lowercase(Locale.US)}"),
                         )
                     }
                 }
@@ -316,8 +341,8 @@ fun SettingsFinanceRulesSection(
                                     color = if (selected) MaterialTheme.colorScheme.onBackground else Color.Transparent,
                                     shape = CircleShape,
                                 )
-                                .clickable { newTagColor = colorOpt }
-                                .testTag("tag_color_${colorOpt.name.lowercase()}"),
+                                .clickable { newTagColorName = colorOpt.name }
+                                .testTag("tag_color_${colorOpt.name.lowercase(Locale.US)}"),
                         )
                     }
                 }
@@ -347,7 +372,7 @@ fun SettingsFinanceRulesSection(
                                         modifier = Modifier.size(16.dp),
                                     )
                                 },
-                                modifier = Modifier.testTag("custom_tag_chip_${tag.name.lowercase()}"),
+                                modifier = Modifier.testTag("custom_tag_chip_${tag.name.lowercase(Locale.US)}"),
                             )
                         }
                     }

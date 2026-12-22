@@ -26,6 +26,9 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LaptopMac
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.Work
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -58,8 +61,14 @@ import com.example.data.model.ExchangeRateState
 import com.example.data.model.IncomeCategory
 import com.example.data.model.IncomeEntity
 import com.example.data.model.IncomeFrequency
+import com.example.ui.components.maskedCurrency
+import com.example.ui.components.maskedEur
+import com.example.ui.components.maskedGoldGrams
+import com.example.ui.components.maskedQuarterGold
+import com.example.ui.components.maskedUsd
 import com.example.ui.theme.AmountBodyStyle
 import com.example.ui.theme.LocalVadeColors
+import java.util.Locale
 
 fun IncomeCategory.icon(): ImageVector = when (this) {
     IncomeCategory.SALARY -> Icons.Filled.Work
@@ -124,6 +133,7 @@ fun AddIncomeSheet(
     }
     var showDatePicker by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
 
     var titleError by remember { mutableStateOf<String?>(null) }
     var amountError by remember { mutableStateOf<String?>(null) }
@@ -149,7 +159,7 @@ fun AddIncomeSheet(
         onRequestConfirmDiscard = { showDiscardDialog = true },
     )
 
-    val parsedAmount = amountText.replace(",", ".").trim().toDoubleOrNull() ?: 0.0
+    val parsedAmount = DateUtils.parseTurkishDouble(amountText) ?: 0.0
 
     val submitForm: () -> Unit = {
         var valid = true
@@ -157,7 +167,7 @@ fun AddIncomeSheet(
             titleError = "Lütfen gelir adını girin."
             valid = false
         }
-        val amt = amountText.replace(",", ".").trim().toDoubleOrNull()
+        val amt = DateUtils.parseTurkishDouble(amountText)
         if (amt == null || amt <= 0.0) {
             amountError = "Lütfen geçerli bir tutar girin."
             valid = false
@@ -205,7 +215,7 @@ fun AddIncomeSheet(
                         "Tek Seferlik Gelir"
                     },
                     liveMetricValue = if (parsedAmount > 0.0) {
-                        DateUtils.formatCurrency(parsedAmount, false)
+                        maskedCurrency(parsedAmount, false)
                     } else {
                         "₺0"
                     },
@@ -244,7 +254,7 @@ fun AddIncomeSheet(
                                         modifier = Modifier.size(16.dp),
                                     )
                                 },
-                                modifier = Modifier.testTag("income_cat_${cat.name.lowercase()}"),
+                                modifier = Modifier.testTag("income_cat_${cat.name.lowercase(Locale.US)}"),
                             )
                         }
                     }
@@ -255,7 +265,7 @@ fun AddIncomeSheet(
                                 selected = selectedFrequency == freq,
                                 onClick = { selectedFrequency = freq },
                                 label = { Text(freq.titleTr) },
-                                modifier = Modifier.testTag("income_freq_${freq.name.lowercase()}"),
+                                modifier = Modifier.testTag("income_freq_${freq.name.lowercase(Locale.US)}"),
                             )
                         }
                     }
@@ -357,7 +367,7 @@ fun AddIncomeSheet(
                                 )
                                 if (usdVal != null && eurVal != null) {
                                     Text(
-                                        text = "${DateUtils.formatUsd(usdVal)}  •  ${DateUtils.formatEur(eurVal)}",
+                                        text = "${maskedUsd(usdVal)}  •  ${maskedEur(eurVal)}",
                                         style = AmountBodyStyle,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSurface,
@@ -365,7 +375,7 @@ fun AddIncomeSheet(
                                 }
                                 if (goldGrams != null && goldQuarters != null) {
                                     Text(
-                                        text = "${FinanceAnalyticsEngine.formatGoldGrams(goldGrams)} Altın  •  ${FinanceAnalyticsEngine.formatQuarterGold(goldQuarters)} Altın",
+                                        text = "${maskedGoldGrams(goldGrams)} Altın  •  ${maskedQuarterGold(goldQuarters)} Altın",
                                         style = AmountBodyStyle,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.secondary,
@@ -428,7 +438,7 @@ fun AddIncomeSheet(
                 primaryTestTag = "save_income_btn",
                 accentColor = accentColor,
                 onDeleteClick = if (editingIncome != null && onDelete != null) {
-                    { onDelete(editingIncome.id) }
+                    { showDeleteDialog = true }
                 } else {
                     null
                 },
@@ -472,6 +482,35 @@ fun AddIncomeSheet(
             onDiscard = {
                 showDiscardDialog = false
                 onDismiss()
+            },
+        )
+    }
+
+    if (showDeleteDialog && editingIncome != null && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            title = { Text("Geliri Sil", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("\"${editingIncome.title}\" gelir kaydını kalıcı olarak silmek istediğinize emin misiniz?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteDialog = false
+                        onDelete(editingIncome.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_income_btn"),
+                ) {
+                    Text("Evet, Sil")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDialog = false }) {
+                    Text("Vazgeç")
+                }
             },
         )
     }

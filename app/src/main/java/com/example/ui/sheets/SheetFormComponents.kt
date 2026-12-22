@@ -2,6 +2,7 @@ package com.example.ui.sheets
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +39,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,10 +47,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ui.components.LocalMotionPrefs
+import com.example.ui.components.vadeTapScale
 import com.example.ui.theme.AmountTitleStyle
 import com.example.ui.theme.LocalVadeColors
 
@@ -202,9 +208,20 @@ fun SheetLiveHeroHeader(
                     )
                 }
 
+                val closeInteraction = remember { MutableInteractionSource() }
+                val motionPrefs = LocalMotionPrefs.current
+                val haptic = LocalHapticFeedback.current
                 IconButton(
-                    onClick = onRequestClose,
-                    modifier = Modifier.testTag(closeTestTag),
+                    onClick = {
+                        if (motionPrefs.hapticsEnabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        onRequestClose()
+                    },
+                    interactionSource = closeInteraction,
+                    modifier = Modifier
+                        .vadeTapScale(closeInteraction, pressedScale = 0.88f)
+                        .testTag(closeTestTag),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Close,
@@ -349,6 +366,11 @@ fun SheetBottomSaveBar(
     deleteLabel: String = "Sil",
     deleteTestTag: String? = null,
 ) {
+    val motionPrefs = LocalMotionPrefs.current
+    val haptic = LocalHapticFeedback.current
+    val primaryInteraction = remember { MutableInteractionSource() }
+    val deleteInteraction = remember { MutableInteractionSource() }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -366,9 +388,16 @@ fun SheetBottomSaveBar(
         ) {
             if (onDeleteClick != null) {
                 OutlinedButton(
-                    onClick = onDeleteClick,
+                    onClick = {
+                        if (motionPrefs.hapticsEnabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        onDeleteClick()
+                    },
+                    interactionSource = deleteInteraction,
                     modifier = Modifier
                         .height(52.dp)
+                        .vadeTapScale(deleteInteraction, pressedScale = 0.94f)
                         .then(if (deleteTestTag != null) Modifier.testTag(deleteTestTag) else Modifier),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.outlinedButtonColors(
@@ -386,10 +415,17 @@ fun SheetBottomSaveBar(
             }
 
             Button(
-                onClick = onPrimaryClick,
+                onClick = {
+                    if (motionPrefs.hapticsEnabled) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    onPrimaryClick()
+                },
+                interactionSource = primaryInteraction,
                 modifier = Modifier
                     .weight(1f)
                     .height(52.dp)
+                    .vadeTapScale(primaryInteraction, pressedScale = 0.96f)
                     .testTag(primaryTestTag),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(

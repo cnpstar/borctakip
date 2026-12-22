@@ -1,10 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,7 +54,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -61,7 +61,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.TagCostSummary
 import com.example.data.model.DebtCategory
-import com.example.data.model.DebtWithInstallments
 import com.example.data.model.IncomeCategory
 import com.example.data.model.IncomeEntity
 import com.example.data.model.LedgerDirection
@@ -78,12 +77,18 @@ import com.example.ui.components.DebtExchangeCard
 import com.example.ui.components.DebtSummaryCard
 import com.example.ui.components.EditArchivedRatesDialog
 import com.example.data.model.ModuleVisibility
+import com.example.ui.components.LocalMotionPrefs
 import com.example.ui.components.SecondaryCurrencyTag
 import com.example.ui.components.icon
 import com.example.ui.components.maskedCurrency
+import com.example.ui.components.vadeEntrance
+import com.example.ui.components.vadePressScale
+import com.example.ui.components.vadeTabTransition
+import com.example.ui.components.vadeTapScale
 import com.example.ui.theme.AmountBodyStyle
 import com.example.ui.theme.AmountTitleStyle
 import com.example.ui.theme.LocalVadeColors
+import java.util.Locale
 
 enum class FinanceSegment(val labelTr: String) {
     DEBTS("Borçlar"),
@@ -127,28 +132,37 @@ fun DebtsScreen(
     onRefreshStockQuotes: (forceFullHistory: Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val filteredActiveRemaining = uiState.filteredActiveDebts.sumOf { it.remainingTotal }
+    val filteredActiveRemaining = if (uiState.selectedCategoryFilter == null) {
+        uiState.filteredActiveDebts
+            .filter { it.debt.category != DebtCategory.SUBSCRIPTION_BILL }
+            .sumOf { it.remainingTotal }
+    } else {
+        uiState.filteredActiveDebts.sumOf { it.remainingTotal }
+    }
     val hasActiveDebtFilter = uiState.selectedCategoryFilter != null ||
         !uiState.selectedTag.isNullOrBlank() ||
         uiState.searchQuery.isNotBlank()
     val debtFxLabel = if (hasActiveDebtFilter) "Filtreli Kalan Borç" else "Toplam Kalan Borç"
 
     var archiveExpanded by rememberSaveable { mutableStateOf(false) }
-    var editingArchiveDebt by remember { mutableStateOf<DebtWithInstallments?>(null) }
+    var editingArchiveDebtId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val editingArchiveDebt = remember(editingArchiveDebtId, uiState.archivedDebts) {
+        editingArchiveDebtId?.let { id -> uiState.archivedDebts.firstOrNull { it.debt.id == id } }
+    }
+    val motionPrefs = LocalMotionPrefs.current
 
     val archivedListToShow = uiState.filteredArchivedDebts
     val totalArchivedPaid = archivedListToShow.sumOf { dwi ->
         if (dwi.paidTotal > 0.0) dwi.paidTotal else dwi.totalPlanned
     }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("debts_screen_list"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(key = "finance_segment_switcher") {
+    Column(modifier = modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             val showStocks = uiState.personalization.moduleVisibility.showStockPortfolios
             FinanceSegmentSwitcherCard(
                 activeSegment = activeSegment,
@@ -159,10 +173,7 @@ fun DebtsScreen(
                 peopleCount = uiState.personalLedger.count { !it.isSettled },
                 onSelectSegment = onSelectSegment,
             )
-        }
 
-        // Quick Search Bar across Debts, Incomes, Assets, and Personal Ledger
-        item(key = "finance_search_bar") {
             OutlinedTextField(
                 value = uiState.searchQuery,
                 onValueChange = onUpdateSearchQuery,
@@ -209,323 +220,222 @@ fun DebtsScreen(
             )
         }
 
-        when (activeSegment) {
-            FinanceSegment.INCOMES -> {
-                incomeSectionItems(
-                    uiState = uiState,
-                    onSelectIncomeCategory = onSelectIncomeCategory,
-                    onRefreshRates = onRefreshRates,
-                    onAddIncome = onAddIncome,
-                    onEditIncome = onEditIncome,
-                    onToggleIncomeActive = onToggleIncomeActive,
+        AnimatedContent(
+            targetState = activeSegment,
+            transitionSpec = {
+                vadeTabTransition(
+                    targetIndex = targetState.ordinal,
+                    initialIndex = initialState.ordinal,
+                    animationsEnabled = motionPrefs.animationsEnabled,
                 )
-            }
-
-            FinanceSegment.ASSETS -> {
-                val showStocks = uiState.personalization.moduleVisibility.showStockPortfolios
-                if (showStocks) {
-                    item(key = "unified_net_assets_banner") {
-                        UnifiedNetAssetsHeroBanner(
-                            totalCombinedTry = uiState.totalCombinedNetAssetsTry,
-                            metalsFxTry = uiState.totalAssetsValueTry,
-                            stocksTry = uiState.allStocksSummary.totalMarketValueTry,
-                            fx = uiState.exchangeRateState,
-                            showStocksBreakdown = true,
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            label = "finance_segment_content",
+        ) { segment ->
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("debts_screen_list"),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (segment) {
+                    FinanceSegment.INCOMES -> {
+                        incomeSectionItems(
+                            uiState = uiState,
+                            onSelectIncomeCategory = onSelectIncomeCategory,
+                            onRefreshRates = onRefreshRates,
+                            onAddIncome = onAddIncome,
+                            onEditIncome = onEditIncome,
+                            onToggleIncomeActive = onToggleIncomeActive,
                         )
                     }
-                    item(key = "assets_subtab_switcher") {
-                        AssetsSubTabSwitcher(
-                            activeSubTab = assetsSubTab,
-                            metalsCount = uiState.savingsAssets.size,
-                            stocksCount = uiState.allStocksSummary.openHoldingCount,
-                            onSelectSubTab = onSelectAssetsSubTab,
-                        )
-                    }
-                }
-                if (showStocks && assetsSubTab == AssetsSubTab.STOCKS) {
-                    stockPortfoliosSectionItems(
-                        uiState = uiState,
-                        onSelectPortfolio = onSelectStockPortfolio,
-                        onAddPortfolio = onAddStockPortfolio,
-                        onEditPortfolio = onEditStockPortfolio,
-                        onAddStockTransaction = onAddStockTransaction,
-                        onOpenStockDetail = onOpenStockDetail,
-                        onRefreshStockQuotes = onRefreshStockQuotes,
-                    )
-                } else {
-                    assetsSectionItems(
-                        uiState = uiState,
-                        onSelectAssetGroup = onSelectAssetGroup,
-                        onRefreshRates = onRefreshRates,
-                        onAddAsset = onAddSavingsAsset,
-                        onEditAsset = onEditSavingsAsset,
-                    )
-                }
-            }
 
-            FinanceSegment.PEOPLE -> {
-                personalLedgerSectionItems(
-                    uiState = uiState,
-                    onSelectFilter = onSelectLedgerFilter,
-                    onAddEntry = onAddPersonalLedger,
-                    onEditEntry = onEditPersonalLedger,
-                    onToggleSettled = { id, settled ->
-                        uiState.personalLedger.firstOrNull { it.id == id }?.let { entry ->
-                            onTogglePersonalLedgerSettled(entry, settled)
-                        }
-                    },
-                    onShareReminder = onSharePersonalLedgerReminder,
-                    onRefreshRates = onRefreshRates,
-                )
-            }
-
-            FinanceSegment.DEBTS -> {
-                item(key = "debt_fx_card") {
-                    DebtExchangeCard(
-                        remainingDebtAmount = filteredActiveRemaining,
-                        amountLabel = debtFxLabel,
-                        fx = uiState.exchangeRateState,
-                        onRefreshRates = onRefreshRates,
-                        onAddDebt = { onAddDebt(uiState.selectedCategoryFilter ?: DebtCategory.LOAN) },
-                    )
-                }
-
-                item(key = "category_filters") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FilterChip(
-                            selected = uiState.selectedCategoryFilter == null,
-                            onClick = { onSelectCategory(null) },
-                            label = { Text("Tümü (${uiState.activeDebts.size})") },
-                            modifier = Modifier.testTag("filter_cat_all"),
-                        )
-                        DebtCategory.entries.forEach { cat ->
-                            val count = uiState.activeDebts.count { it.debt.category == cat }
-                            FilterChip(
-                                selected = uiState.selectedCategoryFilter == cat,
-                                onClick = { onSelectCategory(cat) },
-                                label = { Text("${cat.shortTitleTr} ($count)") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = cat.icon(),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                },
-                                modifier = Modifier.testTag("filter_cat_${cat.name.lowercase()}"),
-                            )
-                        }
-                    }
-                }
-
-                if (uiState.availableTags.isNotEmpty()) {
-                    item(key = "tag_filter_row") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            FilterChip(
-                                selected = uiState.selectedTag == null,
-                                onClick = { onSelectTag(null) },
-                                label = { Text("Tüm Etiketler") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.Tag,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                },
-                                modifier = Modifier.testTag("filter_tag_all"),
-                            )
-                            val customTagColorMap = remember(uiState.personalization.customTags) {
-                                uiState.personalization.customTags.associate {
-                                    it.name.lowercase() to Color(it.color.lightHex)
-                                }
-                            }
-                            uiState.availableTags.forEach { tag ->
-                                val tagDotColor = customTagColorMap[tag.lowercase()]
-                                FilterChip(
-                                    selected = uiState.selectedTag.equals(tag, ignoreCase = true),
-                                    onClick = {
-                                        onSelectTag(
-                                            if (uiState.selectedTag.equals(tag, ignoreCase = true)) null else tag
-                                        )
-                                    },
-                                    leadingIcon = tagDotColor?.let { dot ->
-                                        {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(8.dp)
-                                                    .clip(CircleShape)
-                                                    .background(dot),
-                                            )
-                                        }
-                                    },
-                                    label = { Text("#$tag") },
-                                    modifier = Modifier.testTag("filter_tag_$tag"),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                uiState.tagCostSummary?.let { tagSummary ->
-                    item(key = "tag_cost_summary_card") {
-                        TagCostSummaryCard(
-                            summary = tagSummary,
-                            onClear = { onSelectTag(null) },
-                        )
-                    }
-                }
-
-                item(key = "debts_summary_strip") {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.large,
-                        color = MaterialTheme.colorScheme.surface,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(
-                                    width = 1.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant,
-                                    shape = MaterialTheme.shapes.large,
-                                )
-                                .padding(16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column {
-                                Text(
-                                    text = buildString {
-                                        append(uiState.selectedCategoryFilter?.titleTr ?: "Tüm Aktif Borçlar")
-                                        if (!uiState.selectedTag.isNullOrBlank()) {
-                                            append(" • #${uiState.selectedTag}")
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = maskedCurrency(filteredActiveRemaining),
-                                    style = AmountTitleStyle,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                SecondaryCurrencyTag(
-                                    amountTry = filteredActiveRemaining,
+                    FinanceSegment.ASSETS -> {
+                        val showStocks = uiState.personalization.moduleVisibility.showStockPortfolios
+                        if (showStocks) {
+                            item(key = "unified_net_assets_banner") {
+                                UnifiedNetAssetsHeroBanner(
+                                    totalCombinedTry = uiState.totalCombinedNetAssetsTry,
+                                    metalsFxTry = uiState.totalAssetsValueTry,
+                                    stocksTry = uiState.allStocksSummary.totalMarketValueTry,
                                     fx = uiState.exchangeRateState,
+                                    showStocksBreakdown = true,
+                                    modifier = Modifier.vadeEntrance(0),
                                 )
                             }
-                            Text(
-                                text = "${uiState.filteredActiveDebts.size} aktif plan",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            item(key = "assets_subtab_switcher") {
+                                AssetsSubTabSwitcher(
+                                    activeSubTab = assetsSubTab,
+                                    metalsCount = uiState.savingsAssets.size,
+                                    stocksCount = uiState.allStocksSummary.openHoldingCount,
+                                    onSelectSubTab = onSelectAssetsSubTab,
+                                )
+                            }
+                        }
+                        if (showStocks && assetsSubTab == AssetsSubTab.STOCKS) {
+                            stockPortfoliosSectionItems(
+                                uiState = uiState,
+                                onSelectPortfolio = onSelectStockPortfolio,
+                                onAddPortfolio = onAddStockPortfolio,
+                                onEditPortfolio = onEditStockPortfolio,
+                                onAddStockTransaction = onAddStockTransaction,
+                                onOpenStockDetail = onOpenStockDetail,
+                                onRefreshStockQuotes = onRefreshStockQuotes,
+                            )
+                        } else {
+                            assetsSectionItems(
+                                uiState = uiState,
+                                onSelectAssetGroup = onSelectAssetGroup,
+                                onRefreshRates = onRefreshRates,
+                                onAddAsset = onAddSavingsAsset,
+                                onEditAsset = onEditSavingsAsset,
                             )
                         }
                     }
-                }
 
-                if (uiState.filteredActiveDebts.isEmpty()) {
-                    item(key = "debts_empty") {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.large,
-                            color = MaterialTheme.colorScheme.surface,
-                        ) {
-                            Column(
+                    FinanceSegment.PEOPLE -> {
+                        personalLedgerSectionItems(
+                            uiState = uiState,
+                            onSelectFilter = onSelectLedgerFilter,
+                            onAddEntry = onAddPersonalLedger,
+                            onEditEntry = onEditPersonalLedger,
+                            onToggleSettled = { id, settled ->
+                                uiState.personalLedger.firstOrNull { it.id == id }?.let { entry ->
+                                    onTogglePersonalLedgerSettled(entry, settled)
+                                }
+                            },
+                            onShareReminder = onSharePersonalLedgerReminder,
+                            onRefreshRates = onRefreshRates,
+                        )
+                    }
+
+                    FinanceSegment.DEBTS -> {
+                        item(key = "debt_fx_card") {
+                            DebtExchangeCard(
+                                remainingDebtAmount = filteredActiveRemaining,
+                                amountLabel = debtFxLabel,
+                                fx = uiState.exchangeRateState,
+                                onRefreshRates = onRefreshRates,
+                                onAddDebt = { onAddDebt(uiState.selectedCategoryFilter ?: DebtCategory.LOAN) },
+                                modifier = Modifier.vadeEntrance(0),
+                            )
+                        }
+
+                        item(key = "category_filters") {
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(
-                                        width = 1.dp,
-                                        color = MaterialTheme.colorScheme.outlineVariant,
-                                        shape = MaterialTheme.shapes.large,
-                                    )
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.AccountBalanceWallet,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(44.dp),
+                                val allInteraction = remember { MutableInteractionSource() }
+                                FilterChip(
+                                    selected = uiState.selectedCategoryFilter == null,
+                                    onClick = { onSelectCategory(null) },
+                                    label = { Text("Tümü (${uiState.activeDebts.size})") },
+                                    interactionSource = allInteraction,
+                                    modifier = Modifier
+                                        .vadeTapScale(allInteraction)
+                                        .testTag("filter_cat_all"),
                                 )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Text(
-                                    text = when {
-                                        uiState.searchQuery.isNotBlank() || uiState.selectedTag != null ->
-                                            "Arama / etiket filtresine uygun aktif borç bulunamadı"
-                                        uiState.archivedDebts.isNotEmpty() ->
-                                            "Aktif borç planınız kalmadı!"
-                                        else ->
-                                            "Bu kategoride aktif borç planı bulunmuyor"
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = if (uiState.archivedDebts.isNotEmpty() && !hasActiveDebtFilter) {
-                                        "Tamamladığınız kredileri aşağıdaki Kredi Arşivi bölümünden inceleyebilir veya yeni borç ekleyebilirsiniz."
-                                    } else {
-                                        "Yeni bir kredi, ek hesap, nakit avans, sabit fatura veya son ödeme tarihli borç ekleyebilirsiniz."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Spacer(modifier = Modifier.height(14.dp))
-                                Button(
-                                    onClick = { onAddDebt(uiState.selectedCategoryFilter ?: DebtCategory.LOAN) },
-                                    modifier = Modifier.testTag("debts_empty_add_btn"),
-                                ) {
-                                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.size(6.dp))
-                                    Text("Borç Planı Ekle")
+                                DebtCategory.entries.forEach { cat ->
+                                    val count = uiState.activeDebts.count { it.debt.category == cat }
+                                    val catInteraction = remember { MutableInteractionSource() }
+                                    FilterChip(
+                                        selected = uiState.selectedCategoryFilter == cat,
+                                        onClick = { onSelectCategory(cat) },
+                                        label = { Text("${cat.shortTitleTr} ($count)") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = cat.icon(),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        },
+                                        interactionSource = catInteraction,
+                                        modifier = Modifier
+                                            .vadeTapScale(catInteraction)
+                                            .testTag("filter_cat_${cat.name.lowercase(Locale.US)}"),
+                                    )
                                 }
                             }
                         }
-                    }
-                } else {
-                    items(
-                        items = uiState.filteredActiveDebts,
-                        key = { "debt_${it.debt.id}" },
-                    ) { dwi ->
-                        DebtSummaryCard(
-                            debtWithInstallments = dwi,
-                            onClick = { onOpenDebtDetail(dwi.debt.id) },
-                        )
-                    }
-                }
 
-                // Expandable Credit Archive Section below active debts
-                item(key = "credit_archive_section_header") {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    CreditArchiveSectionHeader(
-                        archivedCount = archivedListToShow.size,
-                        totalArchivedPaid = totalArchivedPaid,
-                        expanded = archiveExpanded,
-                        onToggleExpanded = { archiveExpanded = !archiveExpanded },
-                    )
-                }
+                        if (uiState.availableTags.isNotEmpty()) {
+                            item(key = "tag_filter_row") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    FilterChip(
+                                        selected = uiState.selectedTag == null,
+                                        onClick = { onSelectTag(null) },
+                                        label = { Text("Tüm Etiketler") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Filled.Tag,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("filter_tag_all"),
+                                    )
+                                    val customTagColorMap = remember(uiState.personalization.customTags) {
+                                        uiState.personalization.customTags.associate {
+                                            it.name.lowercase(Locale.ROOT) to Color(it.color.lightHex)
+                                        }
+                                    }
+                                    uiState.availableTags.forEach { tag ->
+                                        val tagDotColor = customTagColorMap[tag.lowercase(Locale.ROOT)]
+                                        FilterChip(
+                                            selected = uiState.selectedTag.equals(tag, ignoreCase = true),
+                                            onClick = {
+                                                onSelectTag(
+                                                    if (uiState.selectedTag.equals(tag, ignoreCase = true)) null else tag
+                                                )
+                                            },
+                                            leadingIcon = tagDotColor?.let { dot ->
+                                                {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(8.dp)
+                                                            .clip(CircleShape)
+                                                            .background(dot),
+                                                    )
+                                                }
+                                            },
+                                            label = { Text("#$tag") },
+                                            modifier = Modifier.testTag("filter_tag_$tag"),
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
-                if (archiveExpanded) {
-                    if (archivedListToShow.isEmpty()) {
-                        item(key = "credit_archive_empty") {
+                        uiState.tagCostSummary?.let { tagSummary ->
+                            item(key = "tag_cost_summary_card") {
+                                TagCostSummaryCard(
+                                    summary = tagSummary,
+                                    onClear = { onSelectTag(null) },
+                                )
+                            }
+                        }
+
+                        item(key = "debts_summary_strip") {
                             Surface(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .vadeEntrance(1),
                                 shape = MaterialTheme.shapes.large,
                                 color = MaterialTheme.colorScheme.surface,
                             ) {
-                                Column(
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .border(
@@ -534,36 +444,172 @@ fun DebtsScreen(
                                             shape = MaterialTheme.shapes.large,
                                         )
                                         .padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    Column {
+                                        Text(
+                                            text = buildString {
+                                                append(uiState.selectedCategoryFilter?.titleTr ?: "Aktif Borçlar (Faturalar Hariç)")
+                                                if (!uiState.selectedTag.isNullOrBlank()) {
+                                                    append(" • #${uiState.selectedTag}")
+                                                }
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = maskedCurrency(filteredActiveRemaining),
+                                            style = AmountTitleStyle,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        SecondaryCurrencyTag(
+                                            amountTry = filteredActiveRemaining,
+                                            fx = uiState.exchangeRateState,
+                                        )
+                                    }
                                     Text(
-                                        text = if (hasActiveDebtFilter) {
-                                            "Seçili filtreye uygun arşivlenmiş kredi bulunmuyor."
-                                        } else {
-                                            "Henüz arşivlenmiş kredi yok"
-                                        },
+                                        text = "${uiState.filteredActiveDebts.size} aktif plan",
                                         style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Text(
-                                        text = "Bir kredinin tüm taksitlerini ödediğinizde otomatik olarak buraya taşınır; kapanış günündeki dolar, euro ve altın kurları kaydedilerek bugünkü kurlarla kıyaslanır.",
-                                        style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
                         }
-                    } else {
-                        items(
-                            items = archivedListToShow,
-                            key = { "archived_debt_${it.debt.id}" },
-                        ) { archivedDwi ->
-                            ArchivedDebtCard(
-                                debtWithInstallments = archivedDwi,
-                                liveFx = uiState.exchangeRateState,
-                                onOpenDetail = { onOpenDebtDetail(archivedDwi.debt.id) },
-                                onEditRates = { editingArchiveDebt = archivedDwi },
+
+                        if (uiState.filteredActiveDebts.isEmpty()) {
+                            item(key = "debts_empty") {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = MaterialTheme.shapes.large,
+                                    color = MaterialTheme.colorScheme.surface,
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(
+                                                width = 1.dp,
+                                                color = MaterialTheme.colorScheme.outlineVariant,
+                                                shape = MaterialTheme.shapes.large,
+                                            )
+                                            .padding(24.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.AccountBalanceWallet,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(44.dp),
+                                        )
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Text(
+                                            text = when {
+                                                uiState.searchQuery.isNotBlank() || uiState.selectedTag != null ->
+                                                    "Arama / etiket filtresine uygun aktif borç bulunamadı"
+                                                uiState.archivedDebts.isNotEmpty() ->
+                                                    "Aktif borç planınız kalmadı!"
+                                                else ->
+                                                    "Bu kategoride aktif borç planı bulunmuyor"
+                                            },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = if (uiState.archivedDebts.isNotEmpty() && !hasActiveDebtFilter) {
+                                                "Tamamladığınız kredileri aşağıdaki Kredi Arşivi bölümünden inceleyebilir veya yeni borç ekleyebilirsiniz."
+                                            } else {
+                                                "Yeni bir kredi, ek hesap, nakit avans, sabit fatura veya son ödeme tarihli borç ekleyebilirsiniz."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Spacer(modifier = Modifier.height(14.dp))
+                                        Button(
+                                            onClick = { onAddDebt(uiState.selectedCategoryFilter ?: DebtCategory.LOAN) },
+                                            modifier = Modifier.testTag("debts_empty_add_btn"),
+                                        ) {
+                                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.size(6.dp))
+                                            Text("Borç Planı Ekle")
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            items(
+                                items = uiState.filteredActiveDebts,
+                                key = { "debt_${it.debt.id}" },
+                            ) { dwi ->
+                                DebtSummaryCard(
+                                    debtWithInstallments = dwi,
+                                    onClick = { onOpenDebtDetail(dwi.debt.id) },
+                                )
+                            }
+                        }
+
+                        // Expandable Credit Archive Section below active debts
+                        item(key = "credit_archive_section_header") {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            CreditArchiveSectionHeader(
+                                archivedCount = archivedListToShow.size,
+                                totalArchivedPaid = totalArchivedPaid,
+                                expanded = archiveExpanded,
+                                onToggleExpanded = { archiveExpanded = !archiveExpanded },
                             )
+                        }
+
+                        if (archiveExpanded) {
+                            if (archivedListToShow.isEmpty()) {
+                                item(key = "credit_archive_empty") {
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = MaterialTheme.shapes.large,
+                                        color = MaterialTheme.colorScheme.surface,
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                                    shape = MaterialTheme.shapes.large,
+                                                )
+                                                .padding(16.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = if (hasActiveDebtFilter) {
+                                                    "Seçili filtreye uygun arşivlenmiş kredi bulunmuyor."
+                                                } else {
+                                                    "Henüz arşivlenmiş kredi yok"
+                                                },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = "Bir kredinin tüm taksitlerini ödediğinizde otomatik olarak buraya taşınır; kapanış günündeki dolar, euro ve altın kurları kaydedilerek bugünkü kurlarla kıyaslanır.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                items(
+                                    items = archivedListToShow,
+                                    key = { "archived_debt_${it.debt.id}" },
+                                ) { archivedDwi ->
+                                    ArchivedDebtCard(
+                                        debtWithInstallments = archivedDwi,
+                                        liveFx = uiState.exchangeRateState,
+                                        onOpenDetail = { onOpenDebtDetail(archivedDwi.debt.id) },
+                                        onEditRates = { editingArchiveDebtId = archivedDwi.debt.id },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -575,7 +621,7 @@ fun DebtsScreen(
         EditArchivedRatesDialog(
             debtWithInstallments = target,
             liveFx = uiState.exchangeRateState,
-            onDismiss = { editingArchiveDebt = null },
+            onDismiss = { editingArchiveDebtId = null },
             onSave = { closingDate, usd, eur, goldGram, goldQuarter ->
                 onUpdateDebtArchiveRates(
                     target.debt.id,
@@ -585,7 +631,7 @@ fun DebtsScreen(
                     goldGram,
                     goldQuarter,
                 )
-                editingArchiveDebt = null
+                editingArchiveDebtId = null
             },
         )
     }
@@ -685,12 +731,9 @@ private fun FinanceSegmentSwitcherCard(
                             shape = RoundedCornerShape(17.dp),
                         )
                         .semantics { this.selected = isSelected }
-                        .clickable(
-                            role = Role.Tab,
-                            onClick = { onSelectSegment(segment) },
-                        )
+                        .vadePressScale(pressedScale = 0.94f) { onSelectSegment(segment) }
                         .padding(horizontal = 4.dp, vertical = 8.dp)
-                        .testTag("segment_${segment.name.lowercase()}"),
+                        .testTag("segment_${segment.name.lowercase(Locale.US)}"),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                 ) {

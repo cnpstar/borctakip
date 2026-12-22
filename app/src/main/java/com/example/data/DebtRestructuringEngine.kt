@@ -97,8 +97,28 @@ object DebtRestructuringEngine {
         )
 
         if (request.restructureMode == ScheduleRestructureMode.METADATA_ONLY) {
+            val trackedCount = sortedExisting.size.coerceAtLeast(1)
+            val clampedOriginalTerm = when {
+                request.planType != PlanType.INSTALLMENT -> request.originalTermMonths.coerceIn(0, 360)
+                request.originalTermMonths >= trackedCount -> request.originalTermMonths.coerceIn(1, 360)
+                request.originalTermMonths > 0 -> trackedCount.coerceIn(1, 360)
+                else -> 0
+            }
+            val clampedPriorPaid = if (request.planType == PlanType.INSTALLMENT) {
+                val maxPrior = if (clampedOriginalTerm > 0) {
+                    (clampedOriginalTerm - trackedCount).coerceAtLeast(0)
+                } else {
+                    360
+                }
+                request.priorPaidInstallments.coerceIn(0, maxPrior)
+            } else {
+                0
+            }
             return DebtRestructurePlan(
-                updatedDebt = baseUpdatedDebt,
+                updatedDebt = baseUpdatedDebt.copy(
+                    originalTermMonths = clampedOriginalTerm,
+                    priorPaidInstallments = clampedPriorPaid,
+                ),
                 updatedPaidInstallments = emptyList(),
                 newUnpaidInstallments = emptyList(),
                 replaceAll = false,
@@ -208,7 +228,9 @@ object DebtRestructuringEngine {
         val safeCount = count.coerceAtLeast(1)
         val safeAmount = roundTwoDecimals(amountValue.coerceAtLeast(0.0))
 
-        if (planType != PlanType.INSTALLMENT || safeCount == 1) {
+        if (planType != PlanType.INSTALLMENT ||
+            (safeCount == 1 && amountInputMode != AmountInputMode.PRINCIPAL_WITH_INTEREST)
+        ) {
             return List(safeCount) { safeAmount }
         }
 

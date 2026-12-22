@@ -21,6 +21,9 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CurrencyExchange
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,16 +55,22 @@ import com.example.data.model.ExchangeRateState
 import com.example.data.model.LedgerCurrency
 import com.example.data.model.LedgerDirection
 import com.example.data.model.PersonalLedgerEntity
+import com.example.ui.components.maskedCurrency
+import com.example.ui.components.maskedEur
+import com.example.ui.components.maskedGoldGrams
+import com.example.ui.components.maskedQuarterGold
+import com.example.ui.components.maskedUsd
 import com.example.ui.theme.AmountBodyStyle
 import com.example.ui.theme.LocalVadeColors
 import java.util.Locale
 
-private fun formatLedgerHeroAmount(amount: Double, currency: LedgerCurrency): String = when (currency) {
-    LedgerCurrency.TRY -> DateUtils.formatCurrency(amount, false)
-    LedgerCurrency.USD -> DateUtils.formatUsd(amount)
-    LedgerCurrency.EUR -> DateUtils.formatEur(amount)
-    LedgerCurrency.GOLD_GRAM -> String.format(Locale.forLanguageTag("tr-TR"), "%.2f gr Altın", amount)
-    LedgerCurrency.GOLD_QUARTER -> String.format(Locale.forLanguageTag("tr-TR"), "%.1f Çeyrek", amount)
+@Composable
+private fun formatMaskedLedgerHeroAmount(amount: Double, currency: LedgerCurrency): String = when (currency) {
+    LedgerCurrency.TRY -> maskedCurrency(amount, false)
+    LedgerCurrency.USD -> maskedUsd(amount)
+    LedgerCurrency.EUR -> maskedEur(amount)
+    LedgerCurrency.GOLD_GRAM -> maskedGoldGrams(amount)
+    LedgerCurrency.GOLD_QUARTER -> maskedQuarterGold(amount)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -100,6 +109,7 @@ fun AddPersonalLedgerSheet(
     var notes by remember(editingEntry?.id) { mutableStateOf(editingEntry?.notes.orEmpty()) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
 
     var nameError by remember { mutableStateOf<String?>(null) }
     var amountError by remember { mutableStateOf<String?>(null) }
@@ -128,7 +138,11 @@ fun AddPersonalLedgerSheet(
     )
 
     val accentColor = if (direction == LedgerDirection.RECEIVABLE) vade.paid else vade.overdue
-    val parsedAmount = amountText.replace(",", ".").trim().toDoubleOrNull() ?: 0.0
+    val isGoldUnit = currency == LedgerCurrency.GOLD_GRAM || currency == LedgerCurrency.GOLD_QUARTER
+    val parseLedgerAmount: (String) -> Double? = { raw ->
+        if (isGoldUnit) DateUtils.parseTurkishDecimal(raw) else DateUtils.parseTurkishDouble(raw)
+    }
+    val parsedAmount = parseLedgerAmount(amountText) ?: 0.0
     val previewTry = if (parsedAmount > 0.0 && currency != LedgerCurrency.TRY) {
         FinanceAnalyticsEngine.convertLedgerToTry(
             entry = PersonalLedgerEntity(
@@ -149,7 +163,7 @@ fun AddPersonalLedgerSheet(
             nameError = "Lütfen kişi adını girin."
             valid = false
         }
-        val amt = amountText.replace(",", ".").trim().toDoubleOrNull()
+        val amt = parseLedgerAmount(amountText)
         if (amt == null || amt <= 0.0) {
             amountError = "Lütfen geçerli bir miktar girin."
             valid = false
@@ -185,11 +199,11 @@ fun AddPersonalLedgerSheet(
                     accentColor = accentColor,
                     liveMetricLabel = if (direction == LedgerDirection.RECEIVABLE) "Alacak Miktarı" else "Borç Miktarı",
                     liveMetricValue = if (parsedAmount > 0.0) {
-                        formatLedgerHeroAmount(parsedAmount, currency)
+                        formatMaskedLedgerHeroAmount(parsedAmount, currency)
                     } else {
                         "Miktar girin"
                     },
-                    liveSecondaryTag = previewTry?.let { "≈ ${DateUtils.formatCurrency(it, false)}" } ?: direction.titleTr,
+                    liveSecondaryTag = previewTry?.let { "≈ ${maskedCurrency(it, false)}" } ?: direction.titleTr,
                     closeTestTag = "add_ledger_close_btn",
                     onRequestClose = requestClose,
                 )
@@ -207,7 +221,7 @@ fun AddPersonalLedgerSheet(
                                 selected = direction == dir,
                                 onClick = { direction = dir },
                                 label = { Text(dir.titleTr) },
-                                modifier = Modifier.testTag("ledger_dir_${dir.name.lowercase()}"),
+                                modifier = Modifier.testTag("ledger_dir_${dir.name.lowercase(Locale.US)}"),
                             )
                         }
                     }
@@ -249,7 +263,7 @@ fun AddPersonalLedgerSheet(
                                 selected = currency == cur,
                                 onClick = { currency = cur },
                                 label = { Text(cur.shortLabelTr) },
-                                modifier = Modifier.testTag("ledger_cur_${cur.name.lowercase()}"),
+                                modifier = Modifier.testTag("ledger_cur_${cur.name.lowercase(Locale.US)}"),
                             )
                         }
                     }
@@ -305,7 +319,7 @@ fun AddPersonalLedgerSheet(
                                     color = accentColor,
                                 )
                                 Text(
-                                    text = "≈ ${DateUtils.formatCurrency(previewTry, false)}",
+                                    text = "≈ ${maskedCurrency(previewTry, false)}",
                                     style = AmountBodyStyle,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface,
@@ -370,7 +384,7 @@ fun AddPersonalLedgerSheet(
                 primaryTestTag = "save_ledger_btn",
                 accentColor = accentColor,
                 onDeleteClick = if (editingEntry != null && onDelete != null) {
-                    { onDelete(editingEntry.id) }
+                    { showDeleteDialog = true }
                 } else {
                     null
                 },
@@ -411,6 +425,35 @@ fun AddPersonalLedgerSheet(
             onDiscard = {
                 showDiscardDialog = false
                 onDismiss()
+            },
+        )
+    }
+
+    if (showDeleteDialog && editingEntry != null && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            title = { Text("Kaydı Sil", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("\"${editingEntry.personName}\" kaydını kalıcı olarak silmek istediğinize emin misiniz?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteDialog = false
+                        onDelete(editingEntry.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_ledger_btn"),
+                ) {
+                    Text("Evet, Sil")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDialog = false }) {
+                    Text("Vazgeç")
+                }
             },
         )
     }

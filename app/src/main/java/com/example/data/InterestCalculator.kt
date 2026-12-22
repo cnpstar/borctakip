@@ -130,7 +130,11 @@ object InterestCalculator {
             safePrincipal / n
         } else {
             val factor = (1.0 + effRate).pow(n.toDouble())
-            safePrincipal * (effRate * factor) / (factor - 1.0)
+            if (!factor.isFinite()) {
+                safePrincipal * effRate
+            } else {
+                safePrincipal * (effRate * factor) / (factor - 1.0)
+            }
         }
         val monthlyInstallment = round2(rawMonthlyPayment)
 
@@ -142,6 +146,22 @@ object InterestCalculator {
         var sumPayment = 0.0
 
         for (period in 1..n) {
+            if (balance <= 0.005) {
+                balance = 0.0
+                rows.add(
+                    AmortizationRow(
+                        periodNumber = period,
+                        totalPeriods = n,
+                        payment = 0.0,
+                        principalPart = 0.0,
+                        netInterestPart = 0.0,
+                        kkdfPart = 0.0,
+                        bsmvPart = 0.0,
+                        remainingPrincipalAfter = 0.0,
+                    )
+                )
+                continue
+            }
             val netInterest = if (effRate <= 1e-9) 0.0 else round2(balance * (nominalPct / 100.0))
             val kkdf = if (includeKkdfBsmv && netInterest > 0.0) round2(netInterest * KKDF_RATE) else 0.0
             val bsmv = if (includeKkdfBsmv && netInterest > 0.0) round2(netInterest * BSMV_RATE) else 0.0
@@ -399,16 +419,25 @@ object InterestCalculator {
             val avgPmt = totalPlanned / sorted.size
             val effRate = effPct / 100.0
             val factor = (1.0 + effRate).pow(originalTerm.toDouble())
-            round2(avgPmt * (factor - 1.0) / (effRate * factor))
+            if (!factor.isFinite()) {
+                round2(avgPmt / effRate)
+            } else {
+                round2(avgPmt * (factor - 1.0) / (effRate * factor))
+            }
         } else {
             totalPlanned
         }
 
+        val remTermForCalc = if (priorPaid > 0) {
+            (originalTerm - priorPaid).coerceIn(1, originalTerm)
+        } else {
+            sorted.size.coerceIn(1, originalTerm)
+        }
         val summary = calculateForwardLoan(
             principalAmount = inferredPrincipal,
             monthlyInterestRatePercent = ratePct,
             totalTermMonths = originalTerm,
-            remainingTermMonths = sorted.size.coerceIn(1, originalTerm),
+            remainingTermMonths = remTermForCalc,
             includeKkdfBsmv = includeTax,
         )
 
@@ -454,6 +483,7 @@ object InterestCalculator {
     private fun annuityPayment(principal: Double, rate: Double, n: Int): Double {
         if (rate <= 1e-10) return principal / n
         val factor = (1.0 + rate).pow(n.toDouble())
+        if (!factor.isFinite()) return round2(principal * rate)
         return principal * (rate * factor) / (factor - 1.0)
     }
 

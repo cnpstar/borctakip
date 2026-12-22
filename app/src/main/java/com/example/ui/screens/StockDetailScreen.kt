@@ -2,7 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -60,9 +61,13 @@ import com.example.data.StockHoldingSummary
 import com.example.data.StockPortfolioCalculator
 import com.example.data.model.StockTransactionEntity
 import com.example.data.model.StockTransactionType
+import com.example.ui.components.DisplayFormatters
+import com.example.ui.components.LocalDisplayFormat
 import com.example.ui.components.LocalPrivacyMode
 import com.example.ui.components.StatusPill
 import com.example.ui.components.maskedCurrency
+import com.example.ui.components.vadeEntrance
+import com.example.ui.components.vadeTapScale
 import com.example.ui.theme.AmountBodyStyle
 import com.example.ui.theme.AmountDisplayStyle
 import com.example.ui.theme.AmountTitleStyle
@@ -86,11 +91,18 @@ fun StockDetailScreen(
     BackHandler(onBack = onBack)
 
     val vade = LocalVadeColors.current
-    val privacyMode = LocalPrivacyMode.current
+    val displayFormat = LocalDisplayFormat.current
+    val privacyMode = displayFormat.privacyMode || LocalPrivacyMode.current
+    val maskedBare = DisplayFormatters.formatMaskedValue(displayFormat.privacyMaskStyle, "")
     val dailyUp = holding.dailyChangePercent >= 0.0
-    val soldShares = holding.transactions
-        .filter { it.transaction.type == StockTransactionType.SELL }
-        .sumOf { it.transaction.quantity }
+    val soldShares = remember(holding.transactions) {
+        holding.transactions
+            .filter { it.transaction.type == StockTransactionType.SELL }
+            .sumOf { it.transaction.quantity }
+    }
+    val reversedTransactions = remember(holding.transactions) {
+        holding.transactions.reversed()
+    }
     val yieldOnCostPct = if (holding.activeCostBasis > 1e-6) {
         (holding.totalDividends / holding.activeCostBasis) * 100.0
     } else 0.0
@@ -212,7 +224,7 @@ fun StockDetailScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Text(
-                                        text = formatStockNative(holding.currentPrice, holding.currency),
+                                        text = formatStockNativeMasked(holding.currentPrice, holding.currency, displayFormat, privacyMode),
                                         style = AmountDisplayStyle,
                                         fontWeight = FontWeight.Bold,
                                     )
@@ -227,7 +239,8 @@ fun StockDetailScreen(
                                     } else {
                                         val dSign = if (dailyUp) "+" else ""
                                         StatusPill(
-                                            text = "$dSign${String.format(Locale.forLanguageTag("tr-TR"), "%.2f", holding.dailyChangePercent)}%",
+                                            text = if (privacyMode) maskedBare
+                                            else "$dSign${String.format(Locale.forLanguageTag("tr-TR"), "%.2f", holding.dailyChangePercent)}%",
                                             containerColor = if (dailyUp) vade.paidContainer else vade.overdueContainer,
                                             contentColor = if (dailyUp) vade.paid else vade.overdue,
                                         )
@@ -259,16 +272,20 @@ fun StockDetailScreen(
                         ) {
                             CostSummaryCard(
                                 title = "1. Ham Alım Ort.",
-                                value = formatStockNative(holding.rawAvgCost, holding.currency),
+                                value = formatStockNativeMasked(holding.rawAvgCost, holding.currency, displayFormat, privacyMode),
                                 subtitle = "Bölünme öncesi alış",
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .vadeEntrance(1),
                             )
                             CostSummaryCard(
                                 title = "2. Bölünme Sonrası",
-                                value = formatStockNative(holding.splitAdjustedAvgCost, holding.currency),
+                                value = formatStockNativeMasked(holding.splitAdjustedAvgCost, holding.currency, displayFormat, privacyMode),
                                 subtitle = "Aktif lot maliyeti",
                                 highlightColor = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .vadeEntrance(2),
                             )
                         }
                         Surface(
@@ -307,7 +324,7 @@ fun StockDetailScreen(
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        text = formatStockNative(holding.dividendAdjustedAvgCost, holding.currency),
+                                        text = formatStockNativeMasked(holding.dividendAdjustedAvgCost, holding.currency, displayFormat, privacyMode),
                                         style = AmountTitleStyle,
                                         fontWeight = FontWeight.Bold,
                                         color = if (holding.isZeroCostStock) vade.paid else MaterialTheme.colorScheme.primary,
@@ -341,36 +358,44 @@ fun StockDetailScreen(
                         ) {
                             DetailRow(
                                 label = "Lot Dökümü",
-                                value = "Alınan ${formatSharesLabel(holding.rawPurchasedShares)} + Bedelsiz ${formatSharesLabel(holding.totalBonusSharesAdded)} − Satılan ${formatSharesLabel(soldShares)} = ${formatSharesLabel(holding.currentShares)}",
+                                value = if (privacyMode) {
+                                    "$maskedBare lot"
+                                } else {
+                                    "Alınan ${formatSharesLabel(holding.rawPurchasedShares)} + Bedelsiz ${formatSharesLabel(holding.totalBonusSharesAdded)} − Satılan ${formatSharesLabel(soldShares)} = ${formatSharesLabel(holding.currentShares)}"
+                                },
                             )
                             DetailRow(
                                 label = "Bedelsiz / Bölünme Etkisi",
-                                value = "${String.format(Locale.US, "%.2f", holding.cumulativeSplitFactor)}x çarpan (+${formatSharesLabel(holding.totalBonusSharesAdded)} lot)",
+                                value = if (privacyMode) {
+                                    "${String.format(Locale.US, "%.2f", holding.cumulativeSplitFactor)}x çarpan"
+                                } else {
+                                    "${String.format(Locale.US, "%.2f", holding.cumulativeSplitFactor)}x çarpan (+${formatSharesLabel(holding.totalBonusSharesAdded)} lot)"
+                                },
                             )
                             DetailRow(
                                 label = "Toplam Temettü (Net)",
-                                value = if (privacyMode) "••••"
+                                value = if (privacyMode) maskedBare
                                 else "${formatStockNative(holding.totalDividends, holding.currency)} (Maliyet verimi %${String.format(Locale.forLanguageTag("tr-TR"), "%.1f", yieldOnCostPct)})",
                                 valueColor = vade.paid,
                             )
                             val openSign = if (holding.unrealizedPnLNative >= 0.0) "+" else ""
                             DetailRow(
                                 label = "Açık Kâr / Zarar",
-                                value = if (privacyMode) "••••"
+                                value = if (privacyMode) maskedBare
                                 else "$openSign${formatStockNative(holding.unrealizedPnLNative, holding.currency)} ($openSign${String.format(Locale.forLanguageTag("tr-TR"), "%.1f", holding.unrealizedPnLPercent)}%)",
                                 valueColor = if (holding.unrealizedPnLNative >= 0.0) vade.paid else vade.overdue,
                             )
                             val realSign = if (holding.realizedPnL >= 0.0) "+" else ""
                             DetailRow(
                                 label = "Realize Kâr / Zarar",
-                                value = if (privacyMode) "••••"
+                                value = if (privacyMode) maskedBare
                                 else "$realSign${formatStockNative(holding.realizedPnL, holding.currency)}",
                                 valueColor = if (holding.realizedPnL >= 0.0) vade.paid else vade.overdue,
                             )
                             val totSign = if (holding.totalReturnNative >= 0.0) "+" else ""
                             DetailRow(
                                 label = "Temettü Dahil Toplam Net Kazanç",
-                                value = if (privacyMode) "••••"
+                                value = if (privacyMode) maskedBare
                                 else "$totSign${formatStockNative(holding.totalReturnNative, holding.currency)} ($totSign${String.format(Locale.forLanguageTag("tr-TR"), "%.1f", holding.totalReturnPercent)}%)",
                                 valueColor = if (holding.totalReturnNative >= 0.0) vade.paid else vade.overdue,
                                 bold = true,
@@ -446,7 +471,7 @@ fun StockDetailScreen(
                 }
 
                 items(
-                    items = holding.transactions.reversed(),
+                    items = reversedTransactions,
                     key = { "tx_${it.transaction.id}" },
                 ) { row ->
                     StockTransactionHistoryRow(
@@ -537,9 +562,13 @@ private fun QuickActionChipButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 48.dp),
+        interactionSource = interactionSource,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .vadeTapScale(interactionSource),
     ) {
         Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
         Spacer(modifier = Modifier.width(6.dp))
@@ -554,7 +583,10 @@ private fun StockTransactionHistoryRow(
 ) {
     val tx = row.transaction
     val vade = LocalVadeColors.current
-    val privacyMode = LocalPrivacyMode.current
+    val displayFormat = LocalDisplayFormat.current
+    val privacyMode = displayFormat.privacyMode || LocalPrivacyMode.current
+    val maskedBare = DisplayFormatters.formatMaskedValue(displayFormat.privacyMaskStyle, "")
+    val rowInteraction = remember { MutableInteractionSource() }
 
     val (badgeBg, badgeFg) = when (tx.type) {
         StockTransactionType.BUY -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
@@ -565,25 +597,29 @@ private fun StockTransactionHistoryRow(
 
     val summaryText = when (tx.type) {
         StockTransactionType.BUY ->
-            "${formatSharesLabel(tx.quantity)} lot @ ${formatStockNative(tx.unitPrice, tx.currency)}"
+            "${formatSharesMasked(tx.quantity, displayFormat, privacyMode)} lot @ ${formatStockNativeMasked(tx.unitPrice, tx.currency, displayFormat, privacyMode)}"
         StockTransactionType.SELL -> {
             val rSign = if (row.realizedPnLDelta >= 0.0) "+" else ""
-            "${formatSharesLabel(tx.quantity)} lot @ ${formatStockNative(tx.unitPrice, tx.currency)} · K/Z: ${if (privacyMode) "••••" else "$rSign${formatStockNative(row.realizedPnLDelta, tx.currency)}"}"
+            val pnlText = if (privacyMode) maskedBare else "$rSign${formatStockNative(row.realizedPnLDelta, tx.currency)}"
+            "${formatSharesMasked(tx.quantity, displayFormat, privacyMode)} lot @ ${formatStockNativeMasked(tx.unitPrice, tx.currency, displayFormat, privacyMode)} · K/Z: $pnlText"
         }
         StockTransactionType.DIVIDEND ->
-            "Net ${if (privacyMode) "••••" else formatStockNative(row.computedDividendNet, tx.currency)}"
+            "Net ${formatStockNativeMasked(row.computedDividendNet, tx.currency, displayFormat, privacyMode)}"
         StockTransactionType.SPLIT_BONUS -> {
             val pct = (tx.splitMultiplier - 1.0) * 100.0
-            "${String.format(Locale.US, "%.2f", tx.splitMultiplier)}x (${if (pct > 0) "+%${pct.toInt()} bedelsiz" else "ters bölünme"}) · +${formatSharesLabel(row.bonusSharesDelta)} lot"
+            val bonusText = if (privacyMode) maskedBare else "+${formatSharesLabel(row.bonusSharesDelta)} lot"
+            "${String.format(Locale.US, "%.2f", tx.splitMultiplier)}x (${if (pct > 0) "+%${pct.toInt()} bedelsiz" else "ters bölünme"}) · $bonusText"
         }
     }
 
     Surface(
         onClick = onClick,
+        interactionSource = rowInteraction,
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
             .fillMaxWidth()
+            .vadeTapScale(rowInteraction, pressedScale = 0.98f)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
             .testTag("stock_tx_row_${tx.id}"),
     ) {

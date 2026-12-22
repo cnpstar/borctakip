@@ -1,9 +1,11 @@
 package com.example.ui.sheets
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -60,6 +63,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -75,12 +80,16 @@ import com.example.data.model.StockSearchResult
 import com.example.data.model.StockTransactionEntity
 import com.example.data.model.StockTransactionType
 import com.example.data.network.StockCatalog
+import com.example.ui.components.LocalMotionPrefs
 import com.example.ui.components.StatusPill
+import com.example.ui.components.vadePressScale
+import com.example.ui.components.vadeTapScale
 import kotlinx.coroutines.delay
 import java.util.Locale
 
-private fun parseDecimal(raw: String): Double? =
-    raw.trim().replace(",", ".").toDoubleOrNull()
+private fun parseDecimal(raw: String): Double? = DateUtils.parseTurkishDecimal(raw)
+
+private fun parseCurrencyAmount(raw: String): Double? = DateUtils.parseTurkishDouble(raw)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,22 +99,41 @@ fun AddEditStockPortfolioSheet(
     onSave: (name: String, colorKey: String, description: String) -> Unit,
     onDelete: ((Long) -> Unit)? = null,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val motionPrefs = LocalMotionPrefs.current
+    val haptic = LocalHapticFeedback.current
     var name by remember(existing?.id) { mutableStateOf(existing?.name ?: "") }
     var colorKey by remember(existing?.id) { mutableStateOf(existing?.colorKey ?: PortfolioColor.TEAL.key) }
     var description by remember(existing?.id) { mutableStateOf(existing?.description ?: "") }
     var confirmDelete by remember { mutableStateOf(false) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
+
+    val hasUnsavedChanges = if (existing == null) {
+        name.isNotBlank() || description.isNotBlank() || colorKey != PortfolioColor.TEAL.key
+    } else {
+        name != existing.name || colorKey != existing.colorKey || description != existing.description
+    }
+    val requestClose: () -> Unit = {
+        if (hasUnsavedChanges) showDiscardDialog = true else onDismiss()
+    }
+    val sheetState = rememberGuardedModalSheetState(
+        hasUnsavedChanges = hasUnsavedChanges,
+        onRequestConfirmDiscard = { showDiscardDialog = true },
+    )
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = requestClose,
         sheetState = sheetState,
     ) {
+        BackHandler(enabled = hasUnsavedChanges) {
+            showDiscardDialog = true
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp)
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .imePadding(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
@@ -144,8 +172,8 @@ fun AddEditStockPortfolioSheet(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
-                                .clickable { colorKey = pc.key }
-                                .testTag("portfolio_color_${pc.key.lowercase()}"),
+                                .vadePressScale(pressedScale = 0.9f) { colorKey = pc.key }
+                                .testTag("portfolio_color_${pc.key.lowercase(Locale.US)}"),
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(
@@ -201,12 +229,20 @@ fun AddEditStockPortfolioSheet(
                         Text("Sil")
                     }
                 }
+                val saveInteraction = remember { MutableInteractionSource() }
                 Button(
-                    onClick = { onSave(name.trim(), colorKey, description.trim()) },
+                    onClick = {
+                        if (motionPrefs.hapticsEnabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        onSave(name.trim(), colorKey, description.trim())
+                    },
                     enabled = name.trim().isNotEmpty(),
+                    interactionSource = saveInteraction,
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
+                        .vadeTapScale(saveInteraction, pressedScale = 0.96f)
                         .testTag("stock_portfolio_save_btn"),
                 ) {
                     Text(if (existing == null) "Portföy Oluştur" else "Değişiklikleri Kaydet")
@@ -214,6 +250,16 @@ fun AddEditStockPortfolioSheet(
             }
             Spacer(modifier = Modifier.height(8.dp))
         }
+    }
+
+    if (showDiscardDialog) {
+        UnsavedChangesConfirmDialog(
+            onStay = { showDiscardDialog = false },
+            onDiscard = {
+                showDiscardDialog = false
+                onDismiss()
+            },
+        )
     }
 
     if (confirmDelete && existing != null && onDelete != null) {
@@ -288,7 +334,8 @@ fun StockSymbolSearchSheet(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp)
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
@@ -418,12 +465,15 @@ fun StockSymbolSearchSheet(
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     mergedResults.take(20).forEach { item ->
+                        val rowInteraction = remember { MutableInteractionSource() }
                         Surface(
                             onClick = { onSelectStock(item) },
+                            interactionSource = rowInteraction,
                             shape = MaterialTheme.shapes.medium,
                             color = MaterialTheme.colorScheme.surface,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .vadeTapScale(rowInteraction, pressedScale = 0.975f)
                                 .border(
                                     1.dp,
                                     MaterialTheme.colorScheme.outlineVariant,
@@ -505,85 +555,144 @@ fun AddEditStockTransactionSheet(
     ) -> Unit,
     onDelete: ((Long) -> Unit)? = null,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isEditing = existingTx != null
+    val motionPrefs = LocalMotionPrefs.current
+    val haptic = LocalHapticFeedback.current
+
+    val initialPortfolio = remember(existingTx?.id, initialPortfolioId, portfolios) {
+        existingTx?.portfolioId
+            ?: initialPortfolioId
+            ?: portfolios.firstOrNull()?.id
+            ?: 0L
+    }
+    val initialQtyText = remember(existingTx?.id) {
+        existingTx?.quantity?.takeIf { it > 0.0 }?.let { formatTrimmedNumber(it) } ?: ""
+    }
+    val initialUnitPriceText = remember(existingTx?.id) {
+        existingTx?.unitPrice?.takeIf { it > 0.0 }?.let { formatTrimmedNumber(it) }
+            ?: suggestedUnitPrice.takeIf { it > 0.0 && !isEditing }?.let { formatTrimmedNumber(it) }
+            ?: ""
+    }
+    val initialCommissionText = remember(existingTx?.id) {
+        existingTx?.commission?.takeIf { it > 0.0 }?.let { formatTrimmedNumber(it) } ?: ""
+    }
+    val initialDividendText = remember(existingTx?.id) {
+        when {
+            existingTx == null -> ""
+            existingTx.dividendTotalNet > 0.0 -> formatTrimmedNumber(existingTx.dividendTotalNet)
+            existingTx.dividendPerShare > 0.0 -> formatTrimmedNumber(existingTx.dividendPerShare)
+            else -> ""
+        }
+    }
+    val initialDateDay = remember(existingTx?.id) {
+        existingTx?.transactionDateEpochDay ?: DateUtils.todayEpochDay()
+    }
+    val initialIsReverseSplit = existingTx?.type == StockTransactionType.SPLIT_BONUS &&
+        existingTx.splitMultiplier > 0.0 &&
+        existingTx.splitMultiplier < 1.0
 
     var selectedPortfolioId by remember(existingTx?.id, initialPortfolioId, portfolios) {
-        mutableStateOf(
-            existingTx?.portfolioId
-                ?: initialPortfolioId
-                ?: portfolios.firstOrNull()?.id
-                ?: 0L,
-        )
+        mutableStateOf(initialPortfolio)
     }
     var txType by remember(existingTx?.id, initialType) {
         mutableStateOf(existingTx?.type ?: initialType)
     }
-    var quantityText by remember(existingTx?.id) {
-        mutableStateOf(
-            existingTx?.quantity?.takeIf { it > 0.0 }?.let { formatTrimmedNumber(it) } ?: "",
-        )
-    }
-    var unitPriceText by remember(existingTx?.id) {
-        mutableStateOf(
-            existingTx?.unitPrice?.takeIf { it > 0.0 }?.let { formatTrimmedNumber(it) }
-                ?: suggestedUnitPrice.takeIf { it > 0.0 && !isEditing }?.let { formatTrimmedNumber(it) }
-                ?: "",
-        )
-    }
-    var commissionText by remember(existingTx?.id) {
-        mutableStateOf(existingTx?.commission?.takeIf { it > 0.0 }?.let { formatTrimmedNumber(it) } ?: "")
-    }
+    var quantityText by remember(existingTx?.id) { mutableStateOf(initialQtyText) }
+    var unitPriceText by remember(existingTx?.id) { mutableStateOf(initialUnitPriceText) }
+    var commissionText by remember(existingTx?.id) { mutableStateOf(initialCommissionText) }
 
     // Dividend fields
     var dividendIsTotalMode by remember(existingTx?.id) {
         mutableStateOf(existingTx == null || existingTx.dividendTotalNet > 0.0 || existingTx.dividendPerShare <= 0.0)
     }
-    var dividendAmountText by remember(existingTx?.id) {
-        mutableStateOf(
-            when {
-                existingTx == null -> ""
-                existingTx.dividendTotalNet > 0.0 -> formatTrimmedNumber(existingTx.dividendTotalNet)
-                existingTx.dividendPerShare > 0.0 -> formatTrimmedNumber(existingTx.dividendPerShare)
-                else -> ""
-            },
-        )
-    }
-    var enableDripReinvest by remember { mutableStateOf(false) }
-    var dripPriceText by remember {
+    var dividendAmountText by remember(existingTx?.id) { mutableStateOf(initialDividendText) }
+    var enableDripReinvest by remember(existingTx?.id) { mutableStateOf(false) }
+    var dripPriceText by remember(existingTx?.id) {
         mutableStateOf(suggestedUnitPrice.takeIf { it > 0.0 }?.let { formatTrimmedNumber(it) } ?: "")
     }
 
-    // Split / Bonus fields
-    var splitIsPercentMode by remember(existingTx?.id) { mutableStateOf(true) }
-    var splitPercentText by remember(existingTx?.id) {
-        mutableStateOf(
-            existingTx?.takeIf { it.type == StockTransactionType.SPLIT_BONUS && it.splitMultiplier > 1.0 }
-                ?.let { formatTrimmedNumber((it.splitMultiplier - 1.0) * 100.0) }
-                ?: "",
-        )
+    // Split / Bonus fields (default to Ratio mode when editing a reverse split < 1.0)
+    var splitIsPercentMode by remember(existingTx?.id) { mutableStateOf(!initialIsReverseSplit) }
+    val initialSplitPercentText = remember(existingTx?.id) {
+        existingTx?.takeIf { it.type == StockTransactionType.SPLIT_BONUS && it.splitMultiplier > 1.0 }
+            ?.let { formatTrimmedNumber((it.splitMultiplier - 1.0) * 100.0) }
+            ?: ""
     }
-    var splitFromText by remember { mutableStateOf("1") }
-    var splitToText by remember(existingTx?.id) {
-        mutableStateOf(
-            existingTx?.takeIf { it.type == StockTransactionType.SPLIT_BONUS && it.splitMultiplier > 0.0 }
-                ?.let { formatTrimmedNumber(it.splitMultiplier) }
-                ?: "",
-        )
+    val initialSplitFromText = remember(existingTx?.id) {
+        if (initialIsReverseSplit && existingTx != null) {
+            val inv = 1.0 / existingTx.splitMultiplier
+            if (kotlin.math.abs(inv - kotlin.math.round(inv)) < 0.01) {
+                kotlin.math.round(inv).toLong().toString()
+            } else {
+                "1"
+            }
+        } else {
+            "1"
+        }
     }
+    val initialSplitToText = remember(existingTx?.id) {
+        existingTx?.takeIf { it.type == StockTransactionType.SPLIT_BONUS && it.splitMultiplier > 0.0 }
+            ?.let { tx ->
+                if (initialIsReverseSplit) {
+                    val inv = 1.0 / tx.splitMultiplier
+                    if (kotlin.math.abs(inv - kotlin.math.round(inv)) < 0.01) "1"
+                    else formatTrimmedNumber(tx.splitMultiplier)
+                } else {
+                    formatTrimmedNumber(tx.splitMultiplier)
+                }
+            }
+            ?: ""
+    }
+    var splitPercentText by remember(existingTx?.id) { mutableStateOf(initialSplitPercentText) }
+    var splitFromText by remember(existingTx?.id) { mutableStateOf(initialSplitFromText) }
+    var splitToText by remember(existingTx?.id) { mutableStateOf(initialSplitToText) }
 
-    var dateEpochDay by remember(existingTx?.id) {
-        mutableLongStateOf(existingTx?.transactionDateEpochDay ?: DateUtils.todayEpochDay())
-    }
+    var dateEpochDay by remember(existingTx?.id) { mutableLongStateOf(initialDateDay) }
     var showDatePicker by remember { mutableStateOf(false) }
     var notes by remember(existingTx?.id) { mutableStateOf(existingTx?.notes ?: "") }
     var confirmDelete by remember { mutableStateOf(false) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
+
+    val hasUnsavedChanges = if (existingTx == null) {
+        quantityText.isNotBlank() ||
+            (unitPriceText.isNotBlank() && unitPriceText != initialUnitPriceText) ||
+            commissionText.isNotBlank() ||
+            dividendAmountText.isNotBlank() ||
+            splitPercentText.isNotBlank() ||
+            splitToText.isNotBlank() ||
+            notes.isNotBlank() ||
+            enableDripReinvest ||
+            dateEpochDay != initialDateDay
+    } else {
+        selectedPortfolioId != existingTx.portfolioId ||
+            txType != existingTx.type ||
+            quantityText != initialQtyText ||
+            unitPriceText != initialUnitPriceText ||
+            commissionText != initialCommissionText ||
+            dividendAmountText != initialDividendText ||
+            splitPercentText != initialSplitPercentText ||
+            splitFromText != initialSplitFromText ||
+            splitToText != initialSplitToText ||
+            dateEpochDay != initialDateDay ||
+            notes != existingTx.notes
+    }
+    val requestClose: () -> Unit = {
+        if (hasUnsavedChanges) showDiscardDialog = true else onDismiss()
+    }
+    val sheetState = rememberGuardedModalSheetState(
+        hasUnsavedChanges = hasUnsavedChanges,
+        onRequestConfirmDiscard = { showDiscardDialog = true },
+    )
 
     val parsedQty = parseDecimal(quantityText) ?: 0.0
-    val parsedPrice = parseDecimal(unitPriceText) ?: 0.0
-    val parsedFee = (parseDecimal(commissionText) ?: 0.0).coerceAtLeast(0.0)
-    val parsedDiv = parseDecimal(dividendAmountText) ?: 0.0
-    val parsedDripPrice = parseDecimal(dripPriceText)?.takeIf { it > 0.0 }
+    val parsedPrice = parseCurrencyAmount(unitPriceText) ?: 0.0
+    val parsedFee = (parseCurrencyAmount(commissionText) ?: 0.0).coerceAtLeast(0.0)
+    val parsedDiv = if (dividendIsTotalMode) {
+        parseCurrencyAmount(dividendAmountText) ?: 0.0
+    } else {
+        parseDecimal(dividendAmountText) ?: 0.0
+    }
+    val parsedDripPrice = parseCurrencyAmount(dripPriceText)?.takeIf { it > 0.0 }
 
     val computedSplitMultiplier: Double = if (splitIsPercentMode) {
         val pct = parseDecimal(splitPercentText) ?: 0.0
@@ -600,7 +709,6 @@ fun AddEditStockTransactionSheet(
         maxAvailableShares
     }
     val oversellError = txType == StockTransactionType.SELL &&
-        effectiveMaxSellShares > 0.0 &&
         parsedQty > effectiveMaxSellShares + 1e-6
 
     val canSave = selectedPortfolioId > 0L && when (txType) {
@@ -611,15 +719,19 @@ fun AddEditStockTransactionSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = requestClose,
         sheetState = sheetState,
     ) {
+        BackHandler(enabled = hasUnsavedChanges) {
+            showDiscardDialog = true
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp)
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
@@ -676,7 +788,7 @@ fun AddEditStockTransactionSheet(
                         selected = txType == type,
                         onClick = { txType = type },
                         label = { Text(type.titleTr) },
-                        modifier = Modifier.testTag("tx_type_${type.name.lowercase()}"),
+                        modifier = Modifier.testTag("tx_type_${type.name.lowercase(Locale.US)}"),
                     )
                 }
             }
@@ -688,7 +800,15 @@ fun AddEditStockTransactionSheet(
                         onValueChange = { quantityText = it },
                         label = { Text("Lot / Adet") },
                         supportingText = if (oversellError) {
-                            { Text("Mevcut lot sayısından (${formatTrimmedNumber(effectiveMaxSellShares)}) fazla satılamaz.") }
+                            {
+                                Text(
+                                    if (effectiveMaxSellShares <= 0.0) {
+                                        "Bu hissede satılabilir lot bulunmuyor."
+                                    } else {
+                                        "Mevcut lot sayısından (${formatTrimmedNumber(effectiveMaxSellShares)}) fazla satılamaz."
+                                    }
+                                )
+                            }
                         } else if (txType == StockTransactionType.SELL && effectiveMaxSellShares > 0.0) {
                             { Text("Mevcut satılabilir lot: ${formatTrimmedNumber(effectiveMaxSellShares)}") }
                         } else null,
@@ -871,8 +991,12 @@ fun AddEditStockTransactionSheet(
                         Text("Sil")
                     }
                 }
+                val saveInteraction = remember { MutableInteractionSource() }
                 Button(
                     onClick = {
+                        if (motionPrefs.hapticsEnabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
                         onSave(
                             selectedPortfolioId,
                             txType,
@@ -888,9 +1012,11 @@ fun AddEditStockTransactionSheet(
                         )
                     },
                     enabled = canSave,
+                    interactionSource = saveInteraction,
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
+                        .vadeTapScale(saveInteraction, pressedScale = 0.96f)
                         .testTag("stock_tx_save_btn"),
                 ) {
                     Text(if (isEditing) "İşlemi Güncelle" else "İşlemi Kaydet")
@@ -902,7 +1028,7 @@ fun AddEditStockTransactionSheet(
 
     if (showDatePicker) {
         val datePickerState = rememberDatePickerState(
-            initialSelectedDateMillis = dateEpochDay * 86_400_000L,
+            initialSelectedDateMillis = DateUtils.epochDayToUtcMillis(dateEpochDay),
         )
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
@@ -910,7 +1036,7 @@ fun AddEditStockTransactionSheet(
                 TextButton(
                     onClick = {
                         datePickerState.selectedDateMillis?.let { millis ->
-                            dateEpochDay = millis / 86_400_000L
+                            dateEpochDay = DateUtils.millisUtcToEpochDay(millis)
                         }
                         showDatePicker = false
                     },
@@ -922,6 +1048,16 @@ fun AddEditStockTransactionSheet(
         ) {
             DatePicker(state = datePickerState)
         }
+    }
+
+    if (showDiscardDialog) {
+        UnsavedChangesConfirmDialog(
+            onStay = { showDiscardDialog = false },
+            onDiscard = {
+                showDiscardDialog = false
+                onDismiss()
+            },
+        )
     }
 
     if (confirmDelete && existingTx != null && onDelete != null) {
@@ -958,7 +1094,7 @@ fun ManualStockPriceDialog(
     var priceText by remember(currentPrice) {
         mutableStateOf(if (currentPrice > 0.0) formatTrimmedNumber(currentPrice) else "")
     }
-    val parsed = parseDecimal(priceText)
+    val parsed = parseCurrencyAmount(priceText)
 
     AlertDialog(
         onDismissRequest = onDismiss,

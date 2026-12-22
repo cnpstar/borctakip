@@ -2,8 +2,8 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CurrencyExchange
@@ -40,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,9 +59,13 @@ import com.example.data.model.SavingsAssetGroup
 import com.example.data.model.SavingsAssetType
 import com.example.data.model.SavingsAssetValuation
 import com.example.ui.VadePlanUiState
+import com.example.ui.components.DisplayFormatters
+import com.example.ui.components.LocalDisplayFormat
 import com.example.ui.components.LocalPrivacyMode
 import com.example.ui.components.SecondaryCurrencyTag
 import com.example.ui.components.maskedCurrency
+import com.example.ui.components.vadePressScale
+import com.example.ui.components.vadeTapScale
 import com.example.ui.theme.AmountBodyStyle
 import com.example.ui.theme.AmountDisplayStyle
 import com.example.ui.theme.AmountTitleStyle
@@ -110,6 +114,7 @@ fun LazyListScope.assetsSectionItems(
             )
             SavingsAssetGroup.entries.forEach { group ->
                 val count = uiState.savingsAssets.count { it.assetType.group == group }
+                val chipInteraction = remember { MutableInteractionSource() }
                 FilterChip(
                     selected = uiState.selectedAssetGroupFilter == group,
                     onClick = { onSelectAssetGroup(group) },
@@ -121,7 +126,10 @@ fun LazyListScope.assetsSectionItems(
                             modifier = Modifier.size(16.dp),
                         )
                     },
-                    modifier = Modifier.testTag("filter_asset_group_${group.name.lowercase()}"),
+                    interactionSource = chipInteraction,
+                    modifier = Modifier
+                        .vadeTapScale(chipInteraction)
+                        .testTag("filter_asset_group_${group.name.lowercase(Locale.US)}"),
                 )
             }
         }
@@ -200,8 +208,8 @@ private fun AssetsPortfolioHeroCard(
     onRefreshRates: () -> Unit,
     onAddAsset: () -> Unit,
 ) {
-    val vade = LocalVadeColors.current
-    val privacyMode = LocalPrivacyMode.current
+    val displayFormat = LocalDisplayFormat.current
+    val privacyMode = displayFormat.privacyMode || LocalPrivacyMode.current
     val gradient = Brush.linearGradient(
         colors = listOf(Color(0xFF4A2E08), Color(0xFF8C5A10)),
     )
@@ -334,11 +342,16 @@ private fun AssetsPortfolioHeroCard(
                                 modifier = Modifier.size(15.dp),
                             )
                             val sign = if (isProfit) "+" else ""
-                            val pctText = plPercent?.let {
-                                if (privacyMode) "••%" else String.format(Locale.forLanguageTag("tr-TR"), " (%s%.1f%%)", sign, it)
-                            }.orEmpty()
+                            val plLabel = if (privacyMode) {
+                                "Kâr/Zarar: ${DisplayFormatters.formatMaskedValue(displayFormat.privacyMaskStyle, "")}"
+                            } else {
+                                val pctText = plPercent?.let {
+                                    String.format(Locale.forLanguageTag("tr-TR"), " (%s%.1f%%)", sign, it)
+                                }.orEmpty()
+                                "Kâr/Zarar: $sign${maskedCurrency(totalProfitLossTry, showDecimals = false)}$pctText"
+                            }
                             Text(
-                                text = "Kâr/Zarar: $sign${maskedCurrency(totalProfitLossTry, showDecimals = false)}$pctText",
+                                text = plLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color.White,
@@ -465,7 +478,8 @@ private fun SavingsAssetRowCard(
 ) {
     val asset = evaluated.asset
     val vade = LocalVadeColors.current
-    val privacyMode = LocalPrivacyMode.current
+    val displayFormat = LocalDisplayFormat.current
+    val privacyMode = displayFormat.privacyMode || LocalPrivacyMode.current
     val groupAccent = when (asset.assetType.group) {
         SavingsAssetGroup.GOLD -> vade.dueSoon
         SavingsAssetGroup.JEWELRY -> vade.catCreditCard
@@ -477,7 +491,7 @@ private fun SavingsAssetRowCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.large)
-            .clickable(onClick = onClick)
+            .vadePressScale(onClick = onClick)
             .testTag("asset_card_${asset.id}"),
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
@@ -528,7 +542,11 @@ private fun SavingsAssetRowCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = if (privacyMode) "•• ${asset.assetType.unitLabelTr}" else SavingsAssetValuation.formatQuantity(asset.quantity, asset.assetType),
+                            text = if (privacyMode) {
+                                DisplayFormatters.formatMaskedValue(displayFormat.privacyMaskStyle, asset.assetType.unitLabelTr)
+                            } else {
+                                SavingsAssetValuation.formatQuantity(asset.quantity, asset.assetType)
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = groupAccent,
@@ -619,11 +637,16 @@ private fun SavingsAssetRowCard(
                     val isPositive = pl >= 0.0
                     val plColor = if (isPositive) vade.paid else vade.overdue
                     val sign = if (isPositive) "+" else ""
-                    val pct = evaluated.profitLossPercent?.let {
-                        if (privacyMode) "" else String.format(Locale.forLanguageTag("tr-TR"), " (%s%.1f%%)", sign, it)
-                    }.orEmpty()
+                    val plText = if (privacyMode) {
+                        DisplayFormatters.formatMaskedValue(displayFormat.privacyMaskStyle, "₺")
+                    } else {
+                        val pct = evaluated.profitLossPercent?.let {
+                            String.format(Locale.forLanguageTag("tr-TR"), " (%s%.1f%%)", sign, it)
+                        }.orEmpty()
+                        "$sign${maskedCurrency(pl, showDecimals = false)}$pct"
+                    }
                     Text(
-                        text = "$sign${maskedCurrency(pl, showDecimals = false)}$pct",
+                        text = plText,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = plColor,
@@ -721,11 +744,15 @@ private fun QuickAddAssetButton(
     type: SavingsAssetType,
     onQuickAdd: (SavingsAssetType) -> Unit,
 ) {
+    val chipInteraction = remember { MutableInteractionSource() }
     FilterChip(
         selected = false,
         onClick = { onQuickAdd(type) },
         label = { Text("+ $label") },
-        modifier = Modifier.testTag("quick_add_asset_${type.name.lowercase()}"),
+        interactionSource = chipInteraction,
+        modifier = Modifier
+            .vadeTapScale(chipInteraction)
+            .testTag("quick_add_asset_${type.name.lowercase(Locale.US)}"),
     )
 }
 

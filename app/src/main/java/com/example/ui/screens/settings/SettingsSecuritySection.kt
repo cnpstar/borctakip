@@ -48,6 +48,7 @@ import com.example.ui.VadePlanUiState
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.LocalVadeColors
 import com.example.ui.theme.LocalVadeSpacing
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -88,10 +89,11 @@ fun SettingsSecuritySection(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -247,7 +249,7 @@ fun SettingsSecuritySection(
                                 selected = pers.biometricRelockTimeout == timeout,
                                 onClick = { callbacks.onSelectRelockTimeout(timeout) },
                                 label = { Text(timeout.labelTr) },
-                                modifier = Modifier.testTag("settings_relock_${timeout.name.lowercase()}"),
+                                modifier = Modifier.testTag("settings_relock_${timeout.name.lowercase(Locale.US)}"),
                             )
                         }
                     }
@@ -322,7 +324,7 @@ fun SettingsSecuritySection(
                             selected = pers.privacyMaskStyle == style,
                             onClick = { callbacks.onSelectPrivacyMaskStyle(style) },
                             label = { Text(style.labelTr) },
-                            modifier = Modifier.testTag("settings_mask_style_${style.name.lowercase()}"),
+                            modifier = Modifier.testTag("settings_mask_style_${style.name.lowercase(Locale.US)}"),
                         )
                     }
                 }

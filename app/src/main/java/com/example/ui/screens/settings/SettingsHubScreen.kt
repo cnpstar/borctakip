@@ -1,9 +1,9 @@
 package com.example.ui.screens.settings
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DashboardCustomize
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Search
@@ -64,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.PayoffStrategy
 import com.example.data.model.AccentPalette
 import com.example.data.model.AiResponseTone
+import com.example.data.model.AppIconStyle
 import com.example.data.model.AppThemeMode
 import com.example.data.model.BillingCycleMode
 import com.example.data.model.BiometricRelockTimeout
@@ -83,8 +85,13 @@ import com.example.data.model.UiDensity
 import com.example.data.network.AiAdviceFocus
 import com.example.security.SecurityPostureAuditor
 import com.example.ui.VadePlanUiState
+import com.example.ui.components.LocalMotionPrefs
 import com.example.ui.components.StatusPill
+import com.example.ui.components.vadeEntrance
+import com.example.ui.components.vadeOverlayTransition
+import com.example.ui.components.vadePressScale
 import com.example.ui.theme.LocalVadeColors
+import java.util.Locale
 
 enum class SettingsSection(
     val titleTr: String,
@@ -120,6 +127,11 @@ enum class SettingsSection(
         titleTr = "AI Danışman, Kurlar & Yedek",
         subtitleTr = "Gemini API anahtarı, üslup, canlı kurlar ve şifreli .vpbackup",
         icon = Icons.Filled.AutoAwesome,
+    ),
+    CONTACT_SUPPORT(
+        titleTr = "Bize Ulaşın & Destek",
+        subtitleTr = "Öneri, hata bildirimi ve destek için e-posta gönderin",
+        icon = Icons.Filled.Email,
     ),
 }
 
@@ -173,6 +185,16 @@ data class SettingsCallbacks(
     val onExportJsonBackup: () -> Unit,
     val onImportBackup: () -> Unit,
     val onExportCsv: () -> Unit,
+    val onSendContactEmail: (String, String) -> Unit,
+    val onToggleAnimations: (Boolean) -> Unit,
+    val onToggleHaptics: (Boolean) -> Unit,
+    val onReplayOnboarding: () -> Unit = {},
+    val onToggleDemoPortfolio: (Boolean) -> Unit = {},
+    val onSelectAppIconStyle: (AppIconStyle) -> Unit = {},
+    val onPickCustomAppIcon: () -> Unit = {},
+    val onClearCustomAppIcon: () -> Unit = {},
+    val onUpdateCustomAppName: (String) -> Unit = {},
+    val onPinCustomAppShortcut: () -> Unit = {},
 )
 
 private data class SettingsSearchEntry(
@@ -191,6 +213,7 @@ private val SETTINGS_SEARCH_INDEX = listOf(
     SettingsSearchEntry("Açılış Ekranı & Son Kaldığım Ekran", "Uygulama başlarken hangi sekme açılsın", SettingsSection.HOME_MODULES, "acilis baslangic sekme son kaldigim ekran"),
     SettingsSearchEntry("Ana Ekran Kart Sırası & Görünürlüğü", "Bileşenleri gizle veya yukarı/aşağı sırala", SettingsSection.HOME_MODULES, "ana ekran widget kart sira gizle hizli islem"),
     SettingsSearchEntry("Modül Yönetimi (Varlıklar, Hisse, Kasa, Kişiler, AI)", "Kullanılmayan modülleri verileri silmeden gizle", SettingsSection.HOME_MODULES, "modul varlik altin hisse portfoy bist kasa iban kisiler yillik gider ai gizle"),
+    SettingsSearchEntry("Başlangıç Rehberi & Demo Modu", "Karşılama turunu tekrar izle veya örnek portföyü yükle/kaldır", SettingsSection.HOME_MODULES, "demo ornek portfoy rehber tanitim baslangic"),
     SettingsSearchEntry("Aylık Dönem & Maaş Günü Döngüsü", "Takvim ayı 1'i veya maaş gününe göre bütçe", SettingsSection.FINANCE_RULES, "maas gunu dongu aylik donem butce takvim"),
     SettingsSearchEntry("Borç / Gelir (DTI) Uyarı Eşikleri", "Kişisel uyarı ve kritik oran eşikleri", SettingsSection.FINANCE_RULES, "dti borc gelir orani esik uyari saglik"),
     SettingsSearchEntry("Varsayılan Simülatör & Yeni Borç Ayarları", "Çığ/Kartopu stratejisi, kategori, KKDF+BSMV", SettingsSection.FINANCE_RULES, "simulator cig kartopu kkdf bsmv kategori varsayilan"),
@@ -205,6 +228,10 @@ private val SETTINGS_SEARCH_INDEX = listOf(
     SettingsSearchEntry("Gemini AI API Anahtarı & Üslup", "Keystore şifreli anahtar, model, yanıt üslubu", SettingsSection.AI_BACKUP, "gemini ai api anahtar model uslub odak rehber"),
     SettingsSearchEntry("Şifreli Yedekleme (.vpbackup) & CSV", "AES-256-GCM parolalı yedek, Kasa, Hisse, JSON, Excel", SettingsSection.AI_BACKUP, "yedek backup sifreli vpbackup json csv excel geri yukle kasa hisse"),
     SettingsSearchEntry("Canlı Döviz, Maden Kurları & Kuyumcu Makası", "USD, EUR, 24K Altın, Gümüş kurları ve serbest piyasa makası", SettingsSection.AI_BACKUP, "kur doviz altin gumus yenile kuyumcu makas serbest piyasa spot"),
+    SettingsSearchEntry("Bize Ulaşın & Destek (E-posta)", "Öneri, hata bildirimi ve geri bildirim: akdoganalihan@gmail.com", SettingsSection.CONTACT_SUPPORT, "bize ulasin iletisim destek eposta mail geri bildirim oneri hata akdogan"),
+    SettingsSearchEntry("Hareket & Dokunsal Efektler (60 FPS)", "Akıcı animasyonlar ve titreşim/haptic geri bildirimi", SettingsSection.APPEARANCE, "hareket animasyon 60 fps titresim haptic dokunsal efekt hiz"),
+    SettingsSearchEntry("Uygulama İkonu & Gizli Kamuflaj", "6 hazır tasarım veya galeriden kendi seçtiğiniz özel ikon", SettingsSection.APPEARANCE, "ikon simge logo gizli hesap notlar ozel galeri degistir"),
+    SettingsSearchEntry("Uygulama Adını Değiştir", "Uygulama içi, son uygulamalar, widget ve ana ekran kısayol adı", SettingsSection.APPEARANCE, "uygulama adi isim baslik kisayol degistir"),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -300,41 +327,53 @@ fun SettingsHubScreen(
                     .fillMaxSize()
                     .widthIn(max = 680.dp),
             ) {
-                when (activeSection) {
-                    null -> SettingsHubOverview(
-                        uiState = uiState,
-                        securityScoreLabel = "${securityReport.passedCount}/${securityReport.totalCount}",
-                        searchQuery = searchQuery,
-                        onSearchQueryChange = { searchQuery = it },
-                        onOpenSection = { section -> activeSection = section },
-                    )
-                    SettingsSection.APPEARANCE -> SettingsAppearanceSection(
-                        uiState = uiState,
-                        callbacks = callbacks,
-                    )
-                    SettingsSection.HOME_MODULES -> SettingsHomeModulesSection(
-                        uiState = uiState,
-                        callbacks = callbacks,
-                    )
-                    SettingsSection.FINANCE_RULES -> SettingsFinanceRulesSection(
-                        uiState = uiState,
-                        callbacks = callbacks,
-                    )
-                    SettingsSection.NOTIFICATIONS -> SettingsNotificationsSection(
-                        uiState = uiState,
-                        hasNotificationPermission = hasNotificationPermission,
-                        callbacks = callbacks,
-                    )
-                    SettingsSection.SECURITY -> SettingsSecuritySection(
-                        uiState = uiState,
-                        biometricAvailable = biometricAvailable,
-                        securityReport = securityReport,
-                        callbacks = callbacks,
-                    )
-                    SettingsSection.AI_BACKUP -> SettingsAiBackupSection(
-                        uiState = uiState,
-                        callbacks = callbacks,
-                    )
+                val motionPrefs = LocalMotionPrefs.current
+                AnimatedContent(
+                    targetState = activeSection,
+                    transitionSpec = { vadeOverlayTransition(motionPrefs.animationsEnabled) },
+                    label = "settings_section_transition",
+                ) { section ->
+                    when (section) {
+                        null -> SettingsHubOverview(
+                            uiState = uiState,
+                            securityScoreLabel = "${securityReport.passedCount}/${securityReport.totalCount}",
+                            searchQuery = searchQuery,
+                            onSearchQueryChange = { searchQuery = it },
+                            onOpenSection = { target -> activeSection = target },
+                        )
+                        SettingsSection.APPEARANCE -> SettingsAppearanceSection(
+                            uiState = uiState,
+                            callbacks = callbacks,
+                        )
+                        SettingsSection.HOME_MODULES -> SettingsHomeModulesSection(
+                            uiState = uiState,
+                            callbacks = callbacks,
+                        )
+                        SettingsSection.FINANCE_RULES -> SettingsFinanceRulesSection(
+                            uiState = uiState,
+                            callbacks = callbacks,
+                        )
+                        SettingsSection.NOTIFICATIONS -> SettingsNotificationsSection(
+                            uiState = uiState,
+                            hasNotificationPermission = hasNotificationPermission,
+                            callbacks = callbacks,
+                        )
+                        SettingsSection.SECURITY -> SettingsSecuritySection(
+                            uiState = uiState,
+                            biometricAvailable = biometricAvailable,
+                            securityReport = securityReport,
+                            callbacks = callbacks,
+                        )
+                        SettingsSection.AI_BACKUP -> SettingsAiBackupSection(
+                            uiState = uiState,
+                            callbacks = callbacks,
+                        )
+                        SettingsSection.CONTACT_SUPPORT -> SettingsContactSection(
+                            uiState = uiState,
+                            callbacks = callbacks,
+                            snackbarHostState = snackbarHostState,
+                        )
+                    }
                 }
             }
         }
@@ -422,8 +461,8 @@ private fun SettingsHubOverview(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(MaterialTheme.shapes.large)
-                            .clickable { onOpenSection(result.section) }
-                            .testTag("settings_search_result_${result.section.name.lowercase()}"),
+                            .vadePressScale { onOpenSection(result.section) }
+                            .testTag("settings_search_result_${result.section.name.lowercase(Locale.US)}"),
                     ) {
                         Row(
                             modifier = Modifier
@@ -508,6 +547,12 @@ private fun SettingsHubOverview(
                         fg = MaterialTheme.colorScheme.onTertiaryContainer,
                         accent = MaterialTheme.colorScheme.tertiary,
                     )
+                    SettingsSection.CONTACT_SUPPORT -> QuadStyle(
+                        text = "E-posta",
+                        bg = MaterialTheme.colorScheme.primaryContainer,
+                        fg = MaterialTheme.colorScheme.onPrimaryContainer,
+                        accent = MaterialTheme.colorScheme.primary,
+                    )
                 }
 
                 SettingsCategoryCard(
@@ -516,6 +561,7 @@ private fun SettingsHubOverview(
                     badgeText = badgeText,
                     badgeBg = badgeBg,
                     badgeFg = badgeFg,
+                    entranceIndex = section.ordinal,
                     onClick = { onOpenSection(section) },
                 )
             }
@@ -537,6 +583,7 @@ private fun SettingsCategoryCard(
     badgeText: String,
     badgeBg: Color,
     badgeFg: Color,
+    entranceIndex: Int = 0,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -544,9 +591,10 @@ private fun SettingsCategoryCard(
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
             .fillMaxWidth()
+            .vadeEntrance(entranceIndex)
             .clip(MaterialTheme.shapes.extraLarge)
-            .clickable(onClick = onClick)
-            .testTag("settings_category_${section.name.lowercase()}"),
+            .vadePressScale(onClick = onClick)
+            .testTag("settings_category_${section.name.lowercase(Locale.US)}"),
     ) {
         Row(
             modifier = Modifier
@@ -658,11 +706,13 @@ internal fun SettingsSectionCard(
     }
 }
 
-private fun normalizeTurkishSearch(raw: String): String = raw
+internal fun normalizeTurkishSearch(raw: String): String = raw
     .trim()
-    .lowercase()
-    .replace('ı', 'i')
     .replace('İ', 'i')
+    .replace('I', 'ı')
+    .lowercase(Locale.ROOT)
+    .replace("\u0307", "")
+    .replace('ı', 'i')
     .replace('ğ', 'g')
     .replace('ü', 'u')
     .replace('ş', 's')

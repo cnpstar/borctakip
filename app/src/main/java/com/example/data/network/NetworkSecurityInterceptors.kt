@@ -69,10 +69,7 @@ class ResponseSizeLimitInterceptor(
         private val delegate: ResponseBody,
         private val maxBytes: Long,
     ) : ResponseBody() {
-        override fun contentType(): MediaType? = delegate.contentType()
-        override fun contentLength(): Long = delegate.contentLength()
-
-        override fun source(): BufferedSource {
+        private val boundedSource: BufferedSource by lazy {
             val countingSource = object : ForwardingSource(delegate.source()) {
                 private var totalRead = 0L
 
@@ -87,8 +84,12 @@ class ResponseSizeLimitInterceptor(
                     return read
                 }
             }
-            return countingSource.buffer()
+            countingSource.buffer()
         }
+
+        override fun contentType(): MediaType? = delegate.contentType()
+        override fun contentLength(): Long = delegate.contentLength()
+        override fun source(): BufferedSource = boundedSource
     }
 
     companion object {

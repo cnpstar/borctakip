@@ -1,6 +1,7 @@
 package com.example.data.network
 
 import com.example.data.model.CachedExchangeRates
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -38,8 +39,8 @@ class ExchangeRateService(
         previousCached: CachedExchangeRates? = null,
         goldSpreadPercent: Double = 0.0,
     ): Result<CachedExchangeRates> = withContext(Dispatchers.IO) {
-        runCatching {
-            coroutineScope {
+        try {
+            val result = coroutineScope {
                 val fxDeferred = async {
                     fetchFromYahooIntraday()
                         .recoverCatching { fetchFromTcmbXml().getOrThrow() }
@@ -113,7 +114,11 @@ class ExchangeRateService(
 
                 val clampedSpread = goldSpreadPercent.coerceIn(MIN_SPREAD_PERCENT, MAX_SPREAD_PERCENT)
 
-                fun resolveGramTry(quote: MetalQuote?, fallback: Double?): Double? {
+                fun resolveGramTry(
+                    quote: MetalQuote?,
+                    fallback: Double?,
+                    applySpread: Boolean = false,
+                ): Double? {
                     val rawGram = when {
                         quote?.metalToTry != null && quote.metalToTry > 0.0 ->
                             quote.metalToTry / TROY_OUNCE_GRAMS
@@ -121,12 +126,17 @@ class ExchangeRateService(
                             (quote.metalToUsd * resolvedUsd) / TROY_OUNCE_GRAMS
                         else -> null
                     }
-                    return rawGram?.let { applyGoldSpread(it, clampedSpread) } ?: fallback
+                    val adjusted = if (applySpread) {
+                        rawGram?.let { applyGoldSpread(it, clampedSpread) }
+                    } else {
+                        rawGram
+                    }
+                    return adjusted ?: fallback
                 }
 
-                val computedGoldGramTry = resolveGramTry(gold, previousCached?.goldGramTry)
-                val computedSilverGramTry = resolveGramTry(silver, previousCached?.silverGramTry)
-                val computedPlatinumGramTry = resolveGramTry(platinum, previousCached?.platinumGramTry)
+                val computedGoldGramTry = resolveGramTry(gold, previousCached?.goldGramTry, applySpread = true)
+                val computedSilverGramTry = resolveGramTry(silver, previousCached?.silverGramTry, applySpread = false)
+                val computedPlatinumGramTry = resolveGramTry(platinum, previousCached?.platinumGramTry, applySpread = false)
 
                 val baseGoldSource = when {
                     gold != null -> gold.sourceLabel
@@ -145,6 +155,11 @@ class ExchangeRateService(
                     goldSourceLabel = resolvedGoldSource,
                 )
             }
+            Result.success(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -191,6 +206,8 @@ class ExchangeRateService(
                         lastError = parsed.exceptionOrNull()
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 lastError = t
             }
@@ -391,7 +408,7 @@ class ExchangeRateService(
                 ?: error("Geçersiz Yahoo fiyatı")
             val marketTimeSec = meta.optLong("regularMarketTime", 0L)
             val dateLabel = if (marketTimeSec > 0L) {
-                val epochDay = marketTimeSec / 86_400L
+                val epochDay = com.example.data.DateUtils.millisLocalToEpochDay(marketTimeSec * 1_000L)
                 com.example.data.DateUtils.formatDateShort(epochDay)
             } else {
                 ""

@@ -20,6 +20,9 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.TrackChanges
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -50,12 +53,8 @@ import androidx.compose.ui.unit.dp
 import com.example.data.DateUtils
 import com.example.data.model.GoalCurrency
 import com.example.data.model.SavingsGoalEntity
-
-private fun formatGoalAmount(amount: Double, currency: GoalCurrency): String = when (currency) {
-    GoalCurrency.TRY -> DateUtils.formatCurrency(amount, false)
-    GoalCurrency.USD -> DateUtils.formatUsd(amount)
-    GoalCurrency.EUR -> DateUtils.formatEur(amount)
-}
+import com.example.ui.components.maskedAmount
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -96,6 +95,7 @@ fun AddSavingsGoalSheet(
     var notes by remember(editingGoal?.id) { mutableStateOf(editingGoal?.notes.orEmpty()) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
 
     var titleError by remember { mutableStateOf<String?>(null) }
     var targetError by remember { mutableStateOf<String?>(null) }
@@ -124,8 +124,8 @@ fun AddSavingsGoalSheet(
         onRequestConfirmDiscard = { showDiscardDialog = true },
     )
 
-    val parsedTarget = targetText.replace(",", ".").trim().toDoubleOrNull() ?: 0.0
-    val parsedCurrent = currentText.replace(",", ".").trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val parsedTarget = DateUtils.parseTurkishDouble(targetText) ?: 0.0
+    val parsedCurrent = (DateUtils.parseTurkishDouble(currentText) ?: 0.0).coerceAtLeast(0.0)
     val progressRatio = if (parsedTarget > 0.0) (parsedCurrent / parsedTarget).toFloat().coerceIn(0f, 1f) else 0f
     val progressPercent = (progressRatio * 100f).toInt()
     val remainingToGoal = (parsedTarget - parsedCurrent).coerceAtLeast(0.0)
@@ -136,12 +136,12 @@ fun AddSavingsGoalSheet(
             titleError = "Lütfen hedef adını girin."
             valid = false
         }
-        val target = targetText.replace(",", ".").trim().toDoubleOrNull()
+        val target = DateUtils.parseTurkishDouble(targetText)
         if (target == null || target <= 0.0) {
             targetError = "Geçerli bir hedef tutarı girin."
             valid = false
         }
-        val current = currentText.replace(",", ".").trim().toDoubleOrNull() ?: 0.0
+        val current = (DateUtils.parseTurkishDouble(currentText) ?: 0.0).coerceAtLeast(0.0)
         if (valid && target != null) {
             onSave(title, currency, target, current, targetDateEpochDay, notes)
         }
@@ -173,7 +173,7 @@ fun AddSavingsGoalSheet(
                     accentColor = accentColor,
                     liveMetricLabel = "Hedef Tutar",
                     liveMetricValue = if (parsedTarget > 0.0) {
-                        formatGoalAmount(parsedTarget, currency)
+                        maskedAmount(parsedTarget, currency)
                     } else {
                         "Tutar belirleyin"
                     },
@@ -195,7 +195,7 @@ fun AddSavingsGoalSheet(
                                 selected = currency == cur,
                                 onClick = { currency = cur },
                                 label = { Text(cur.labelTr) },
-                                modifier = Modifier.testTag("goal_currency_${cur.code.lowercase()}"),
+                                modifier = Modifier.testTag("goal_currency_${cur.code.lowercase(Locale.US)}"),
                             )
                         }
                     }
@@ -302,7 +302,7 @@ fun AddSavingsGoalSheet(
                                 )
                                 Text(
                                     text = if (remainingToGoal > 0.0) {
-                                        "Hedefe kalan: ${formatGoalAmount(remainingToGoal, currency)}"
+                                        "Hedefe kalan: ${maskedAmount(remainingToGoal, currency)}"
                                     } else {
                                         "Hedefinize şimdiden ulaştınız!"
                                     },
@@ -367,7 +367,7 @@ fun AddSavingsGoalSheet(
                 primaryTestTag = "save_goal_btn",
                 accentColor = accentColor,
                 onDeleteClick = if (editingGoal != null && onDelete != null) {
-                    { onDelete(editingGoal.id) }
+                    { showDeleteDialog = true }
                 } else {
                     null
                 },
@@ -413,6 +413,35 @@ fun AddSavingsGoalSheet(
             onDiscard = {
                 showDiscardDialog = false
                 onDismiss()
+            },
+        )
+    }
+
+    if (showDeleteDialog && editingGoal != null && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            title = { Text("Hedefi Sil", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("\"${editingGoal.title}\" birikim hedefini kalıcı olarak silmek istediğinize emin misiniz?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteDialog = false
+                        onDelete(editingGoal.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_goal_btn"),
+                ) {
+                    Text("Evet, Sil")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDialog = false }) {
+                    Text("Vazgeç")
+                }
             },
         )
     }

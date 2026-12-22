@@ -262,9 +262,12 @@ fun SettingsNotificationsSection(
                         HourStepperBox(
                             label = "Başlangıç",
                             hour = quiet.startHour,
-                            onChange = { next ->
-                                val adjusted = if (next == quiet.endHour) (next + 1) % 24 else next
-                                callbacks.onUpdateQuietHours(quiet.copy(startHour = adjusted))
+                            onStep = { delta ->
+                                var next = (quiet.startHour + delta + 24) % 24
+                                if (next == quiet.endHour) {
+                                    next = (next + delta + 24) % 24
+                                }
+                                callbacks.onUpdateQuietHours(quiet.copy(startHour = next))
                             },
                             modifier = Modifier.weight(1f),
                             testTagPrefix = "quiet_start",
@@ -272,9 +275,12 @@ fun SettingsNotificationsSection(
                         HourStepperBox(
                             label = "Bitiş",
                             hour = quiet.endHour,
-                            onChange = { next ->
-                                val adjusted = if (next == quiet.startHour) (next + 1) % 24 else next
-                                callbacks.onUpdateQuietHours(quiet.copy(endHour = adjusted))
+                            onStep = { delta ->
+                                var next = (quiet.endHour + delta + 24) % 24
+                                if (next == quiet.startHour) {
+                                    next = (next + delta + 24) % 24
+                                }
+                                callbacks.onUpdateQuietHours(quiet.copy(endHour = next))
                             },
                             modifier = Modifier.weight(1f),
                             testTagPrefix = "quiet_end",
@@ -364,7 +370,7 @@ private fun ChannelToggleRow(
 private fun HourStepperBox(
     label: String,
     hour: Int,
-    onChange: (Int) -> Unit,
+    onStep: (Int) -> Unit,
     modifier: Modifier = Modifier,
     testTagPrefix: String,
 ) {
@@ -387,7 +393,7 @@ private fun HourStepperBox(
                 horizontalArrangement = Arrangement.Center,
             ) {
                 IconButton(
-                    onClick = { onChange((hour + 23) % 24) },
+                    onClick = { onStep(-1) },
                     modifier = Modifier.testTag("${testTagPrefix}_dec"),
                 ) {
                     Icon(Icons.Filled.Remove, contentDescription = "$label saat azalt")
@@ -398,7 +404,7 @@ private fun HourStepperBox(
                     fontWeight = FontWeight.Bold,
                 )
                 IconButton(
-                    onClick = { onChange((hour + 1) % 24) },
+                    onClick = { onStep(1) },
                     modifier = Modifier.testTag("${testTagPrefix}_inc"),
                 ) {
                     Icon(Icons.Filled.Add, contentDescription = "$label saat artır")

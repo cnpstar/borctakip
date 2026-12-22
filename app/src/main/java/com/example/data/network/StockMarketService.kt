@@ -6,6 +6,7 @@ import com.example.data.model.StockMarket
 import com.example.data.model.StockQuoteCacheEntity
 import com.example.data.model.StockSearchResult
 import com.example.data.model.StockSplitEvent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -14,11 +15,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 class StockMarketService(
@@ -80,9 +81,17 @@ class StockMarketService(
             return@withContext Result.failure(IllegalArgumentException("Hisse sembolü boş olamaz."))
         }
         val resolvedInterval = resolveIntervalForRange(range, interval)
-        val encodedSymbol = URLEncoder.encode(cleanSymbol, "UTF-8")
-        val path = "/v8/finance/chart/$encodedSymbol?range=$range&interval=$resolvedInterval&events=div,split"
-        executeYahooWithFallback(path).mapCatching { body ->
+        executeYahooWithFallback { host ->
+            HttpUrl.Builder()
+                .scheme("https")
+                .host(host)
+                .addPathSegments("v8/finance/chart")
+                .addPathSegment(cleanSymbol)
+                .addQueryParameter("range", range)
+                .addQueryParameter("interval", resolvedInterval)
+                .addQueryParameter("events", "div,split")
+                .build()
+        }.mapCatching { body ->
             parseYahooChartJson(
                 rawJson = body,
                 fallbackSymbol = cleanSymbol,
@@ -128,9 +137,17 @@ class StockMarketService(
     }
 
     private suspend fun fetchYahooSearch(query: String): Result<List<StockSearchResult>> {
-        val encoded = URLEncoder.encode(query, "UTF-8")
-        val path = "/v1/finance/search?q=$encoded&quotesCount=15&newsCount=0&enableFuzzyQuery=true"
-        return executeYahooWithFallback(path).mapCatching { body ->
+        return executeYahooWithFallback { host ->
+            HttpUrl.Builder()
+                .scheme("https")
+                .host(host)
+                .addPathSegments("v1/finance/search")
+                .addQueryParameter("q", query)
+                .addQueryParameter("quotesCount", "15")
+                .addQueryParameter("newsCount", "0")
+                .addQueryParameter("enableFuzzyQuery", "true")
+                .build()
+        }.mapCatching { body ->
             parseYahooSearchJson(body)
         }
     }
@@ -164,13 +181,13 @@ class StockMarketService(
         return out
     }
 
-    private suspend fun executeYahooWithFallback(pathAndQuery: String): Result<String> {
+    private suspend fun executeYahooWithFallback(buildUrl: (host: String) -> HttpUrl): Result<String> {
         var lastError: Throwable? = null
         val hosts = listOf(YAHOO_HOST_PRIMARY, YAHOO_HOST_SECONDARY)
         for (host in hosts) {
             var attempt = 0
             while (attempt < MAX_ATTEMPTS_PER_HOST) {
-                val url = "https://$host$pathAndQuery"
+                val url = buildUrl(host)
                 val request = Request.Builder()
                     .url(url)
                     .header("User-Agent", STABLE_BROWSER_USER_AGENT)
@@ -202,6 +219,8 @@ class StockMarketService(
                     } else {
                         break
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (t: Throwable) {
                     lastError = t
                     break

@@ -4,8 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -80,16 +80,21 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.model.AnnualExpenseEntity
-import com.example.data.model.DebtWithInstallments
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.model.DecryptedVaultItem
 import com.example.data.model.VaultCategory
 import com.example.data.model.VaultItemEntity
 import com.example.security.VaultValidator
 import com.example.ui.VadePlanUiState
 import com.example.ui.components.StatusPill
+import com.example.ui.components.vadeEntrance
+import com.example.ui.components.vadePressScale
+import com.example.ui.components.vadeTapScale
 import com.example.ui.theme.LocalVadeColors
 import com.example.ui.theme.LocalVadeSpacing
+import java.util.Locale
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -122,9 +127,17 @@ fun VaultHubScreen(
     // Transient decrypted values held strictly in composable memory for currently revealed items only
     val revealedMap = remember { mutableStateMapOf<Long, DecryptedVaultItem>() }
 
-    // Clear all transient plaintext from memory immediately when leaving Vault screen
-    DisposableEffect(Unit) {
+    // Clear all transient plaintext from memory immediately when backgrounded or leaving Vault screen
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                revealedMap.clear()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             revealedMap.clear()
         }
     }
@@ -301,14 +314,19 @@ fun VaultHubScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        val allChipInteraction = remember { MutableInteractionSource() }
                         FilterChip(
                             selected = selectedCategory == null,
                             onClick = { selectedCategoryName = null },
                             label = { Text("Tümü (${uiState.vaultItems.size})") },
-                            modifier = Modifier.testTag("vault_cat_all"),
+                            interactionSource = allChipInteraction,
+                            modifier = Modifier
+                                .vadeTapScale(allChipInteraction)
+                                .testTag("vault_cat_all"),
                         )
                         VaultCategory.entries.forEach { cat ->
                             val count = uiState.vaultItems.count { it.category == cat }
+                            val catInteraction = remember { MutableInteractionSource() }
                             FilterChip(
                                 selected = selectedCategory == cat,
                                 onClick = {
@@ -322,7 +340,10 @@ fun VaultHubScreen(
                                         modifier = Modifier.size(16.dp),
                                     )
                                 },
-                                modifier = Modifier.testTag("vault_cat_${cat.name.lowercase()}"),
+                                interactionSource = catInteraction,
+                                modifier = Modifier
+                                    .vadeTapScale(catInteraction)
+                                    .testTag("vault_cat_${cat.name.lowercase(Locale.US)}"),
                             )
                         }
                     }
@@ -447,6 +468,7 @@ private fun VaultItemCard(
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
             .fillMaxWidth()
+            .vadeEntrance(0)
             .testTag("vault_item_card_${entity.id}"),
     ) {
         Column(
@@ -583,7 +605,7 @@ private fun VaultItemCard(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .then(
-                                    if (onOpenLinkedDebt != null) Modifier.clickable(onClick = onOpenLinkedDebt)
+                                    if (onOpenLinkedDebt != null) Modifier.vadePressScale(pressedScale = 0.95f, onClick = onOpenLinkedDebt)
                                     else Modifier
                                 ),
                         ) {
@@ -644,9 +666,15 @@ private fun VaultItemCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val revealInteraction = remember { MutableInteractionSource() }
+                    val copyInteraction = remember { MutableInteractionSource() }
+                    val shareInteraction = remember { MutableInteractionSource() }
                     IconButton(
                         onClick = onToggleReveal,
-                        modifier = Modifier.testTag("vault_reveal_${entity.id}"),
+                        interactionSource = revealInteraction,
+                        modifier = Modifier
+                            .vadeTapScale(revealInteraction)
+                            .testTag("vault_reveal_${entity.id}"),
                     ) {
                         Icon(
                             imageVector = if (isRevealed) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
@@ -656,7 +684,10 @@ private fun VaultItemCard(
                     }
                     IconButton(
                         onClick = onCopy,
-                        modifier = Modifier.testTag("vault_copy_${entity.id}"),
+                        interactionSource = copyInteraction,
+                        modifier = Modifier
+                            .vadeTapScale(copyInteraction)
+                            .testTag("vault_copy_${entity.id}"),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.ContentCopy,
@@ -666,7 +697,10 @@ private fun VaultItemCard(
                     }
                     IconButton(
                         onClick = onShare,
-                        modifier = Modifier.testTag("vault_share_${entity.id}"),
+                        interactionSource = shareInteraction,
+                        modifier = Modifier
+                            .vadeTapScale(shareInteraction)
+                            .testTag("vault_share_${entity.id}"),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Share,
@@ -675,9 +709,13 @@ private fun VaultItemCard(
                         )
                     }
                 }
+                val editInteraction = remember { MutableInteractionSource() }
                 IconButton(
                     onClick = onEdit,
-                    modifier = Modifier.testTag("vault_edit_${entity.id}"),
+                    interactionSource = editInteraction,
+                    modifier = Modifier
+                        .vadeTapScale(editInteraction)
+                        .testTag("vault_edit_${entity.id}"),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Edit,

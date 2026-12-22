@@ -1,5 +1,6 @@
 package com.example.ui.screens.settings
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -53,6 +54,7 @@ import com.example.data.network.AiAdviceFocus
 import com.example.data.network.GeminiFinancialService
 import com.example.ui.GeminiKeyTestState
 import com.example.ui.VadePlanUiState
+import com.example.ui.components.vadeTapScale
 import com.example.ui.theme.LocalVadeColors
 import com.example.ui.theme.LocalVadeSpacing
 import java.text.SimpleDateFormat
@@ -208,7 +210,7 @@ fun SettingsAiBackupSection(
                             selected = pers.aiResponseTone == tone,
                             onClick = { callbacks.onSelectAiResponseTone(tone) },
                             label = { Text(tone.labelTr) },
-                            modifier = Modifier.testTag("settings_ai_tone_${tone.name.lowercase()}"),
+                            modifier = Modifier.testTag("settings_ai_tone_${tone.name.lowercase(Locale.US)}"),
                         )
                     }
                 }
@@ -232,7 +234,7 @@ fun SettingsAiBackupSection(
                             selected = pers.defaultAiFocus == focus,
                             onClick = { callbacks.onSelectDefaultAiFocus(focus) },
                             label = { Text(focus.titleTr) },
-                            modifier = Modifier.testTag("settings_ai_focus_${focus.name.lowercase()}"),
+                            modifier = Modifier.testTag("settings_ai_focus_${focus.name.lowercase(Locale.US)}"),
                         )
                     }
                 }
@@ -336,11 +338,14 @@ fun SettingsAiBackupSection(
                 title = "Yedekleme & Dışa Aktarma",
                 subtitle = "$lastBackupText · Kişiselleştirme tercihleri yedeğe dahil edilir (API anahtarı ve kilit hariç).",
             ) {
+                val exportInteraction = remember { MutableInteractionSource() }
                 Button(
                     onClick = callbacks.onExportEncryptedBackup,
+                    interactionSource = exportInteraction,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp)
+                        .vadeTapScale(exportInteraction)
                         .testTag("settings_export_encrypted_btn"),
                 ) {
                     Icon(Icons.Filled.EnhancedEncryption, contentDescription = null, modifier = Modifier.size(18.dp))

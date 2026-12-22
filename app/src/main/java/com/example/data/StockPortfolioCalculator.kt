@@ -59,6 +59,7 @@ data class StockHoldingSummary(
     val totalReturnTry: Double,
     val weightInPortfolioFraction: Double = 0.0,
     val transactions: List<AnnotatedStockTransaction> = emptyList(),
+    val totalPurchasedCostBasis: Double = activeCostBasis,
 ) {
     val isClosedPosition: Boolean get() = currentShares <= SHARE_EPSILON
 }
@@ -88,6 +89,7 @@ data class PortfolioSummary(
     val marketAllocations: List<AllocationSlice> = emptyList(),
     val currencyAllocations: List<AllocationSlice> = emptyList(),
     val hasForeignHoldings: Boolean = false,
+    val hasMissingFxRates: Boolean = false,
 ) {
     val openHoldingCount: Int get() = holdings.size
 }
@@ -122,6 +124,12 @@ object StockPortfolioCalculator {
         StockCurrency.TRY -> 1.0
         StockCurrency.USD -> fxRates?.usdToTry?.takeIf { it > 0.0 } ?: 1.0
         StockCurrency.EUR -> fxRates?.eurToTry?.takeIf { it > 0.0 } ?: 1.0
+    }
+
+    private fun isMissingFxRate(currency: StockCurrency, fxRates: ExchangeRateState?): Boolean = when (currency) {
+        StockCurrency.TRY -> false
+        StockCurrency.USD -> fxRates?.usdToTry == null || fxRates.usdToTry <= 0.0
+        StockCurrency.EUR -> fxRates?.eurToTry == null || fxRates.eurToTry <= 0.0
     }
 
     /**
@@ -281,8 +289,8 @@ object StockPortfolioCalculator {
         }
         val totalReturnNative = unrealizedPnLNative + realizedPnL + totalDividends
         val returnDenominator = when {
-            activeCostBasis > 1e-6 -> activeCostBasis
             totalInvestedCapital > 1e-6 -> totalInvestedCapital
+            activeCostBasis > 1e-6 -> activeCostBasis
             else -> 0.0
         }
         val totalReturnPercent = if (returnDenominator > 1e-6) {
@@ -327,6 +335,7 @@ object StockPortfolioCalculator {
             totalDividendsTry = totalDividends * fxRate,
             totalReturnTry = totalReturnNative * fxRate,
             transactions = annotated,
+            totalPurchasedCostBasis = totalInvestedCapital,
         )
     }
 
@@ -364,10 +373,11 @@ object StockPortfolioCalculator {
         val totalRealizedPnLTry = allHoldings.sumOf { it.realizedPnLTry }
         val totalDividendsTry = allHoldings.sumOf { it.totalDividendsTry }
         val totalReturnTry = totalUnrealizedPnLTry + totalRealizedPnLTry + totalDividendsTry
-        val totalInvestedBasisTry = if (totalCostBasisTry > 1e-6) {
-            totalCostBasisTry
-        } else {
-            allHoldings.sumOf { it.rawPurchasedShares * it.rawAvgCost * it.fxRateToTry }
+        val totalPurchasedBasisTry = allHoldings.sumOf { it.totalPurchasedCostBasis * it.fxRateToTry }
+        val totalInvestedBasisTry = when {
+            totalPurchasedBasisTry > 1e-6 -> totalPurchasedBasisTry
+            totalCostBasisTry > 1e-6 -> totalCostBasisTry
+            else -> 0.0
         }
         val totalReturnPercent = if (totalInvestedBasisTry > 1e-6) {
             (totalReturnTry / totalInvestedBasisTry) * 100.0
@@ -456,6 +466,7 @@ object StockPortfolioCalculator {
             marketAllocations = marketSlices,
             currencyAllocations = currencySlices,
             hasForeignHoldings = allHoldings.any { it.currency != StockCurrency.TRY },
+            hasMissingFxRates = allHoldings.any { isMissingFxRate(it.currency, fxRates) },
         )
     }
 
@@ -540,6 +551,8 @@ object StockPortfolioCalculator {
 
                 val rawCloseOnDay = findPriceOnOrBefore(history, day)
                 val effectivePriceNative = when {
+                    day >= todayEpochDay && quote != null && quote.regularMarketPrice > 0.0 ->
+                        quote.regularMarketPrice
                     rawCloseOnDay != null && rawCloseOnDay > 0.0 -> {
                         if (yahooSplits.isNotEmpty()) {
                             // Un-adjust Yahoo's backward split-adjusted close using Yahoo's own split events
@@ -559,8 +572,6 @@ object StockPortfolioCalculator {
                             rawCloseOnDay * userFutureFactor
                         }
                     }
-                    day >= todayEpochDay && quote != null && quote.regularMarketPrice > 0.0 ->
-                        quote.regularMarketPrice
                     state.lastUnitPrice > 0.0 -> state.lastUnitPrice
                     state.shares > SHARE_EPSILON -> state.costBasis / state.shares
                     else -> 0.0

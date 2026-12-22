@@ -6,6 +6,7 @@ import com.example.data.network.AiAdviceFocus
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
+import java.util.Locale
 
 enum class AccentPalette(
     val titleTr: String,
@@ -215,7 +216,7 @@ data class QuietHoursPrefs(
     val endHour: Int = 8,
 ) {
     val formattedRange: String
-        get() = "%02d:00 – %02d:00".format(startHour.coerceIn(0, 23), endHour.coerceIn(0, 23))
+        get() = String.format(Locale.US, "%02d:00 – %02d:00", startHour.coerceIn(0, 23), endHour.coerceIn(0, 23))
     fun isInQuietHours(hourOfDay: Int): Boolean {
         if (!enabled) return false
         val h = hourOfDay.coerceIn(0, 23)
@@ -309,6 +310,27 @@ enum class AiResponseTone(
     }
 }
 
+enum class AppIconStyle(
+    val key: String,
+    val titleTr: String,
+    val subtitleTr: String,
+    val aliasClassName: String?,
+    val isStealth: Boolean = false,
+) {
+    DEFAULT("default", "VadePlan Klasik", "Petrol & altın kalkan", "com.example.LauncherDefault"),
+    OBSIDIAN_GOLD("obsidian", "Obsidyen & Altın", "Lüks siyah kasa", "com.example.LauncherObsidian"),
+    EMERALD_VAULT("emerald", "Zümrüt Kasa", "Canlı zümrüt vurgu", "com.example.LauncherEmerald"),
+    BOSPHORUS_NAVY("navy", "Boğaz Laciverti", "Kurumsal finans", "com.example.LauncherNavy"),
+    STEALTH_CALC("stealth_calc", "Gizli Hesap", "Hesap makinesi kamuflajı", "com.example.LauncherCalc", isStealth = true),
+    STEALTH_NOTES("stealth_notes", "Gizli Notlar", "Not defteri kamuflajı", "com.example.LauncherNotes", isStealth = true),
+    CUSTOM_GALLERY("custom_gallery", "Özel İkon (Galeri)", "Kendi seçtiğiniz görsel", null);
+
+    companion object {
+        fun fromKeySafe(key: String?): AppIconStyle =
+            entries.firstOrNull { it.key == key || it.name == key } ?: DEFAULT
+    }
+}
+
 @Immutable
 data class PersonalizationPreferences(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
@@ -346,7 +368,21 @@ data class PersonalizationPreferences(
     val aiResponseTone: AiResponseTone = AiResponseTone.CONCISE,
     val defaultAiFocus: AiAdviceFocus = AiAdviceFocus.OVERALL,
     val goldSpreadPercent: Double = 0.0,
+    val animationsEnabled: Boolean = true,
+    val hapticsEnabled: Boolean = true,
+    val customPaydayOfMonth: Int? = null,
+    val appIconStyle: AppIconStyle = AppIconStyle.DEFAULT,
+    val customAppName: String = "",
+    val customAppIconPath: String = "",
 ) {
+    val effectiveAppName: String
+        get() = customAppName.trim().ifBlank {
+            when (appIconStyle) {
+                AppIconStyle.STEALTH_CALC -> "Hesaplarım"
+                AppIconStyle.STEALTH_NOTES -> "Notlarım"
+                else -> "VadePlan"
+            }
+        }
     fun isHomeWidgetVisible(id: HomeWidgetId): Boolean {
         val cfg = homeWidgets.firstOrNull { it.id == id }
         val baseVisible = cfg?.visible ?: true
@@ -430,6 +466,15 @@ data class PersonalizationPreferences(
         put("aiResponseTone", aiResponseTone.key)
         put("defaultAiFocus", defaultAiFocus.key)
         put("goldSpreadPercent", goldSpreadPercent)
+        put("animationsEnabled", animationsEnabled)
+        put("hapticsEnabled", hapticsEnabled)
+        if (customPaydayOfMonth != null && customPaydayOfMonth in 1..31) {
+            put("customPaydayOfMonth", customPaydayOfMonth)
+        }
+        put("appIconStyle", appIconStyle.key)
+        if (customAppName.isNotBlank()) {
+            put("customAppName", customAppName.trim().take(24))
+        }
     }
 
     companion object {
@@ -590,6 +635,15 @@ data class PersonalizationPreferences(
                 goldSpreadPercent = obj.optDouble("goldSpreadPercent", 0.0).let {
                     if (it.isNaN()) 0.0 else it.coerceIn(-10.0, 15.0)
                 },
+                animationsEnabled = obj.optBoolean("animationsEnabled", true),
+                hapticsEnabled = obj.optBoolean("hapticsEnabled", true),
+                customPaydayOfMonth = if (obj.has("customPaydayOfMonth") && !obj.isNull("customPaydayOfMonth")) {
+                    obj.optInt("customPaydayOfMonth").takeIf { it in 1..31 }
+                } else {
+                    null
+                },
+                appIconStyle = AppIconStyle.fromKeySafe(obj.optString("appIconStyle", AppIconStyle.DEFAULT.key)),
+                customAppName = obj.optString("customAppName", "").trim().take(24),
             )
         }
     }

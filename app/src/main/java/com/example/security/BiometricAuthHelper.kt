@@ -74,6 +74,12 @@ class BiometricLockController {
         lastBackgroundElapsedMs = null
     }
 
+    fun restoreState(attempts: Int, lockoutUntil: Long, bgAt: Long?) {
+        failedAttempts = attempts.coerceAtLeast(0)
+        lockoutUntilElapsedMs = lockoutUntil.coerceAtLeast(0L)
+        lastBackgroundElapsedMs = bgAt
+    }
+
     companion object {
         const val MAX_FREE_ATTEMPTS = 5
     }
@@ -226,8 +232,16 @@ object BiometricAuthHelper {
                 prompt.authenticate(promptInfo, cryptoObject)
                 return
             } catch (_: Exception) {
-                // Fall back seamlessly to standard device credential prompt below
+                if (!allowDeviceCredentialFallback) {
+                    onError("Güçlü biyometrik doğrulama kullanılamıyor.")
+                    return
+                }
             }
+        }
+
+        if (!allowDeviceCredentialFallback) {
+            onError("Güçlü biyometrik doğrulama kullanılamıyor.")
+            return
         }
 
         authenticateWithDeviceCredentialFallback(
@@ -262,6 +276,11 @@ object BiometricAuthHelper {
 
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                 super.onAuthenticationError(errorCode, errString)
+                if (errorCode == BiometricPrompt.ERROR_LOCKOUT ||
+                    errorCode == BiometricPrompt.ERROR_LOCKOUT_PERMANENT
+                ) {
+                    onAuthFailedAttempt()
+                }
                 onError(errString.toString())
             }
         }

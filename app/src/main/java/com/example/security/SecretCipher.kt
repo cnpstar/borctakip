@@ -84,12 +84,7 @@ class SecretCipher(
     fun encrypt(plainText: String): String {
         val clean = plainText.trim()
         if (clean.isEmpty()) return ""
-        return try {
-            encryptInternal(clean)
-        } catch (_: GeneralSecurityException) {
-            keyProvider.resetKey()
-            encryptInternal(clean)
-        }
+        return encryptInternal(clean)
     }
 
     private fun encryptInternal(plainText: String): String {
@@ -114,7 +109,7 @@ class SecretCipher(
         val encoded = raw.removePrefix(ENCRYPTED_PREFIX)
         return try {
             val payload = base64.decode(encoded)
-            if (payload.size <= GCM_IV_LENGTH_BYTES) {
+            if (payload.size <= GCM_IV_LENGTH_BYTES + (GCM_TAG_LENGTH_BITS / 8)) {
                 return SecretDecryptResult.Corrupted
             }
             val iv = payload.copyOfRange(0, GCM_IV_LENGTH_BYTES)
@@ -133,10 +128,8 @@ class SecretCipher(
                 SecretDecryptResult.Success(plainText = plain, needsMigration = false)
             }
         } catch (_: AEADBadTagException) {
-            keyProvider.resetKey()
             SecretDecryptResult.Corrupted
         } catch (_: GeneralSecurityException) {
-            keyProvider.resetKey()
             SecretDecryptResult.Corrupted
         } catch (_: IllegalArgumentException) {
             SecretDecryptResult.Corrupted

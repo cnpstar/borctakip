@@ -12,6 +12,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.PayoffStrategy
 import com.example.data.model.AccentPalette
 import com.example.data.model.AiResponseTone
+import com.example.data.model.AppIconStyle
 import com.example.data.model.AppThemeMode
 import com.example.data.model.BillingCycleMode
 import com.example.data.model.BiometricRelockTimeout
@@ -37,6 +38,7 @@ import com.example.data.network.AiAdviceFocus
 import com.example.security.CryptoVault
 import com.example.security.SecretDecryptResult
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -113,6 +115,8 @@ class ReminderPreferences(
         val THEME_MODE = stringPreferencesKey("app_theme_mode")
         val WEEKLY_DIGEST_ENABLED = booleanPreferencesKey("weekly_digest_enabled")
         val CUSTOM_PAYDAY_DAY = intPreferencesKey("custom_payday_of_month")
+        val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val DEMO_MODE_ACTIVE = booleanPreferencesKey("demo_mode_active")
 
         val GEMINI_API_KEY = stringPreferencesKey("gemini_user_api_key")
         val GEMINI_MODEL = stringPreferencesKey("gemini_selected_model")
@@ -168,6 +172,11 @@ class ReminderPreferences(
 
         val AI_RESPONSE_TONE = stringPreferencesKey("pref_ai_response_tone")
         val DEFAULT_AI_FOCUS = stringPreferencesKey("pref_default_ai_focus")
+        val PREF_ANIMATIONS_ENABLED = booleanPreferencesKey("pref_animations_enabled")
+        val PREF_HAPTICS_ENABLED = booleanPreferencesKey("pref_haptics_enabled")
+        val PREF_APP_ICON_STYLE = stringPreferencesKey("pref_app_icon_style")
+        val PREF_CUSTOM_APP_NAME = stringPreferencesKey("pref_custom_app_name")
+        val PREF_CUSTOM_APP_ICON_PATH = stringPreferencesKey("pref_custom_app_icon_path")
     }
 
     val settingsFlow: Flow<ReminderSettings> = context.vadePlanDataStore.data.map { prefs ->
@@ -177,14 +186,14 @@ class ReminderPreferences(
             reminderHour = prefs[Keys.REMINDER_HOUR] ?: 9,
             reminderMinute = prefs[Keys.REMINDER_MINUTE] ?: 0,
         )
-    }
+    }.distinctUntilChanged()
 
     val securityPrefsFlow: Flow<SecurityPreferences> = context.vadePlanDataStore.data.map { prefs ->
         SecurityPreferences(
             biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
             privacyModeEnabled = prefs[Keys.PRIVACY_MODE] ?: false,
         )
-    }
+    }.distinctUntilChanged()
 
     val extendedPrefsFlow: Flow<ExtendedPreferences> = context.vadePlanDataStore.data.map { prefs ->
         val rawPayday = prefs[Keys.CUSTOM_PAYDAY_DAY] ?: 0
@@ -192,8 +201,10 @@ class ReminderPreferences(
             themeMode = AppThemeMode.fromNameSafe(prefs[Keys.THEME_MODE] ?: AppThemeMode.SYSTEM.name),
             weeklyDigestEnabled = prefs[Keys.WEEKLY_DIGEST_ENABLED] ?: true,
             customPaydayOfMonth = rawPayday.takeIf { it in 1..31 },
+            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
+            demoModeActive = prefs[Keys.DEMO_MODE_ACTIVE] ?: false,
         )
-    }
+    }.distinctUntilChanged()
 
     val personalizationFlow: Flow<PersonalizationPreferences> = context.vadePlanDataStore.data.map { prefs ->
         val homeWidgets = runCatching {
@@ -294,8 +305,14 @@ class ReminderPreferences(
                 prefs[Keys.DEFAULT_AI_FOCUS] ?: AiAdviceFocus.OVERALL.key,
             ),
             goldSpreadPercent = (prefs[Keys.GOLD_SPREAD_PERCENT] ?: 0.0).coerceIn(-10.0, 15.0),
+            animationsEnabled = prefs[Keys.PREF_ANIMATIONS_ENABLED] ?: true,
+            hapticsEnabled = prefs[Keys.PREF_HAPTICS_ENABLED] ?: true,
+            customPaydayOfMonth = (prefs[Keys.CUSTOM_PAYDAY_DAY] ?: 0).takeIf { it in 1..31 },
+            appIconStyle = AppIconStyle.fromKeySafe(prefs[Keys.PREF_APP_ICON_STYLE]),
+            customAppName = prefs[Keys.PREF_CUSTOM_APP_NAME].orEmpty().trim().take(24),
+            customAppIconPath = prefs[Keys.PREF_CUSTOM_APP_ICON_PATH].orEmpty(),
         )
-    }
+    }.distinctUntilChanged()
 
     val cachedRatesFlow: Flow<CachedExchangeRates?> = context.vadePlanDataStore.data.map { prefs ->
         val usd = prefs[Keys.FX_USD_TRY]
@@ -317,7 +334,7 @@ class ReminderPreferences(
         } else {
             null
         }
-    }
+    }.distinctUntilChanged()
 
     suspend fun getSettingsOnce(): ReminderSettings = settingsFlow.first()
 
@@ -406,6 +423,14 @@ class ReminderPreferences(
     suspend fun setGoldSpreadPercent(spreadPercent: Double) {
         val clamped = spreadPercent.coerceIn(-10.0, 15.0)
         context.vadePlanDataStore.edit { prefs -> prefs[Keys.GOLD_SPREAD_PERCENT] = clamped }
+    }
+
+    suspend fun setAnimationsEnabled(enabled: Boolean) {
+        context.vadePlanDataStore.edit { prefs -> prefs[Keys.PREF_ANIMATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        context.vadePlanDataStore.edit { prefs -> prefs[Keys.PREF_HAPTICS_ENABLED] = enabled }
     }
 
     suspend fun setBillingCycleMode(mode: BillingCycleMode) {
@@ -501,6 +526,46 @@ class ReminderPreferences(
         }
     }
 
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        context.vadePlanDataStore.edit { prefs ->
+            prefs[Keys.ONBOARDING_COMPLETED] = completed
+        }
+    }
+
+    suspend fun setDemoModeActive(active: Boolean) {
+        context.vadePlanDataStore.edit { prefs ->
+            prefs[Keys.DEMO_MODE_ACTIVE] = active
+        }
+    }
+
+    suspend fun setAppIconStyle(style: AppIconStyle) {
+        context.vadePlanDataStore.edit { prefs ->
+            prefs[Keys.PREF_APP_ICON_STYLE] = style.key
+        }
+    }
+
+    suspend fun setCustomAppName(name: String) {
+        val clean = name.trim().take(24)
+        context.vadePlanDataStore.edit { prefs ->
+            if (clean.isEmpty()) {
+                prefs.remove(Keys.PREF_CUSTOM_APP_NAME)
+            } else {
+                prefs[Keys.PREF_CUSTOM_APP_NAME] = clean
+            }
+        }
+    }
+
+    suspend fun setCustomAppIconPath(path: String) {
+        val clean = path.trim()
+        context.vadePlanDataStore.edit { prefs ->
+            if (clean.isEmpty()) {
+                prefs.remove(Keys.PREF_CUSTOM_APP_ICON_PATH)
+            } else {
+                prefs[Keys.PREF_CUSTOM_APP_ICON_PATH] = clean
+            }
+        }
+    }
+
     /**
      * Applies non-sensitive personalization preferences restored from a JSON v4 backup.
      * Security flags and API keys are intentionally NOT touched here.
@@ -553,6 +618,16 @@ class ReminderPreferences(
             prefs[Keys.AI_RESPONSE_TONE] = p.aiResponseTone.key
             prefs[Keys.DEFAULT_AI_FOCUS] = p.defaultAiFocus.key
             prefs[Keys.GOLD_SPREAD_PERCENT] = p.goldSpreadPercent.coerceIn(-10.0, 15.0)
+            prefs[Keys.PREF_ANIMATIONS_ENABLED] = p.animationsEnabled
+            prefs[Keys.PREF_HAPTICS_ENABLED] = p.hapticsEnabled
+            p.customPaydayOfMonth?.takeIf { it in 1..31 }?.let { day ->
+                prefs[Keys.CUSTOM_PAYDAY_DAY] = day
+            }
+            prefs[Keys.PREF_APP_ICON_STYLE] = p.appIconStyle.key
+            val cleanAppName = p.customAppName.trim().take(24)
+            if (cleanAppName.isNotEmpty()) {
+                prefs[Keys.PREF_CUSTOM_APP_NAME] = cleanAppName
+            }
         }
     }
 
@@ -576,7 +651,7 @@ class ReminderPreferences(
             userProfileNote = decryptedProfileNote,
             riskProfile = GeminiRiskProfile.fromKeySafe(prefs[Keys.GEMINI_RISK_PROFILE].orEmpty()),
         )
-    }
+    }.distinctUntilChanged()
 
     private fun decryptSecretOrEmpty(raw: String?): String = when (val res = cryptoVault.decrypt(raw)) {
         is SecretDecryptResult.Success -> res.plainText
@@ -630,12 +705,18 @@ class ReminderPreferences(
 
     suspend fun saveGeminiApiKey(apiKey: String) {
         val clean = apiKey.trim()
+        val encrypted = if (clean.isBlank()) {
+            null
+        } else {
+            runCatching { cryptoVault.encrypt(clean) }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: return
+        }
         context.vadePlanDataStore.edit { prefs ->
             if (clean.isBlank()) {
                 prefs.remove(Keys.GEMINI_API_KEY)
                 prefs.remove(Keys.GEMINI_AVAILABLE_MODELS)
             } else {
-                prefs[Keys.GEMINI_API_KEY] = cryptoVault.encrypt(clean)
+                prefs[Keys.GEMINI_API_KEY] = encrypted!!
             }
         }
     }
@@ -660,11 +741,21 @@ class ReminderPreferences(
 
     suspend fun saveCachedGeminiReport(rawJson: String, focusKey: String, timestampMillis: Long) {
         val clean = rawJson.trim()
+        val encrypted = if (clean.isBlank()) {
+            null
+        } else {
+            runCatching { cryptoVault.encrypt(clean) }.getOrNull()?.takeIf { it.isNotBlank() }
+        }
         context.vadePlanDataStore.edit { prefs ->
-            if (clean.isBlank()) {
+            if (clean.isBlank() || encrypted == null) {
                 prefs.remove(Keys.GEMINI_CACHED_REPORT)
+                if (clean.isNotBlank()) {
+                    prefs.remove(Keys.GEMINI_CACHED_FOCUS)
+                    prefs.remove(Keys.GEMINI_CACHED_TS)
+                    return@edit
+                }
             } else {
-                prefs[Keys.GEMINI_CACHED_REPORT] = cryptoVault.encrypt(clean)
+                prefs[Keys.GEMINI_CACHED_REPORT] = encrypted
             }
             prefs[Keys.GEMINI_CACHED_FOCUS] = focusKey
             prefs[Keys.GEMINI_CACHED_TS] = timestampMillis
@@ -673,11 +764,16 @@ class ReminderPreferences(
 
     suspend fun saveGeminiUserProfile(profileNote: String, riskProfile: GeminiRiskProfile) {
         val clean = profileNote.trim().take(500)
+        val encrypted = if (clean.isBlank()) {
+            null
+        } else {
+            runCatching { cryptoVault.encrypt(clean) }.getOrNull()?.takeIf { it.isNotBlank() }
+        }
         context.vadePlanDataStore.edit { prefs ->
             if (clean.isBlank()) {
                 prefs.remove(Keys.GEMINI_USER_PROFILE_NOTE)
-            } else {
-                prefs[Keys.GEMINI_USER_PROFILE_NOTE] = cryptoVault.encrypt(clean)
+            } else if (encrypted != null) {
+                prefs[Keys.GEMINI_USER_PROFILE_NOTE] = encrypted
             }
             prefs[Keys.GEMINI_RISK_PROFILE] = riskProfile.key
         }
@@ -697,17 +793,25 @@ class ReminderPreferences(
             prefs[Keys.FX_EUR_TRY] = rates.eurToTry
             if (rates.goldGramTry != null && rates.goldGramTry > 0.0) {
                 prefs[Keys.FX_GOLD_GRAM_TRY] = rates.goldGramTry
+            } else {
+                prefs.remove(Keys.FX_GOLD_GRAM_TRY)
             }
             if (rates.silverGramTry != null && rates.silverGramTry > 0.0) {
                 prefs[Keys.FX_SILVER_GRAM_TRY] = rates.silverGramTry
+            } else {
+                prefs.remove(Keys.FX_SILVER_GRAM_TRY)
             }
             if (rates.platinumGramTry != null && rates.platinumGramTry > 0.0) {
                 prefs[Keys.FX_PLATINUM_GRAM_TRY] = rates.platinumGramTry
+            } else {
+                prefs.remove(Keys.FX_PLATINUM_GRAM_TRY)
             }
             prefs[Keys.FX_DATE] = rates.rateDateLabel
             prefs[Keys.FX_SOURCE] = rates.sourceLabel
             if (rates.goldSourceLabel.isNotBlank()) {
                 prefs[Keys.FX_GOLD_SOURCE] = rates.goldSourceLabel
+            } else {
+                prefs.remove(Keys.FX_GOLD_SOURCE)
             }
         }
     }

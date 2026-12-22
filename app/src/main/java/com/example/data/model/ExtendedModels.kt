@@ -205,6 +205,8 @@ data class ExtendedPreferences(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val weeklyDigestEnabled: Boolean = true,
     val customPaydayOfMonth: Int? = null,
+    val onboardingCompleted: Boolean = false,
+    val demoModeActive: Boolean = false,
 )
 
 object TagUtils {

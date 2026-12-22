@@ -10,16 +10,10 @@ import com.example.R
 
 val PlusJakartaSansFamily = FontFamily(
     Font(R.font.plus_jakarta_sans, FontWeight.Normal),
-    Font(R.font.plus_jakarta_sans, FontWeight.Medium),
-    Font(R.font.plus_jakarta_sans, FontWeight.SemiBold),
-    Font(R.font.plus_jakarta_sans, FontWeight.Bold),
 )
 
 val IbmPlexMonoFamily = FontFamily(
     Font(R.font.ibm_plex_mono, FontWeight.Normal),
-    Font(R.font.ibm_plex_mono, FontWeight.Medium),
-    Font(R.font.ibm_plex_mono, FontWeight.SemiBold),
-    Font(R.font.ibm_plex_mono, FontWeight.Bold),
 )
 
 val AmountDisplayStyle = TextStyle(
@@ -125,32 +119,3 @@ val VadePlanTypography = Typography(
         letterSpacing = 0.3.sp
     )
 )
-
-private fun TextStyle.scaleBy(factor: Float): TextStyle {
-    if (factor == 1.0f) return this
-    return copy(
-        fontSize = fontSize * factor,
-        lineHeight = lineHeight * factor,
-    )
-}
-
-fun Typography.scaled(factor: Float): Typography {
-    if (factor == 1.0f) return this
-    return Typography(
-        displayLarge = displayLarge.scaleBy(factor),
-        displayMedium = displayMedium.scaleBy(factor),
-        displaySmall = displaySmall.scaleBy(factor),
-        headlineLarge = headlineLarge.scaleBy(factor),
-        headlineMedium = headlineMedium.scaleBy(factor),
-        headlineSmall = headlineSmall.scaleBy(factor),
-        titleLarge = titleLarge.scaleBy(factor),
-        titleMedium = titleMedium.scaleBy(factor),
-        titleSmall = titleSmall.scaleBy(factor),
-        bodyLarge = bodyLarge.scaleBy(factor),
-        bodyMedium = bodyMedium.scaleBy(factor),
-        bodySmall = bodySmall.scaleBy(factor),
-        labelLarge = labelLarge.scaleBy(factor),
-        labelMedium = labelMedium.scaleBy(factor),
-        labelSmall = labelSmall.scaleBy(factor),
-    )
-}

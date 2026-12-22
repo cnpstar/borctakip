@@ -4,7 +4,9 @@ import com.example.data.BackupManager
 import com.example.data.DateUtils
 import com.example.data.DebtEditRequest
 import com.example.data.DebtRestructuringEngine
+import com.example.data.DemoDataSeeder
 import com.example.data.InterestCalculator
+import com.example.data.local.DaoArchiveTransition
 import com.example.data.local.GeminiPreferences
 import com.example.data.local.GeminiRiskProfile
 import com.example.data.local.ReminderPreferences
@@ -14,6 +16,7 @@ import com.example.data.model.AmountInputMode
 import com.example.data.model.AnnualExpenseCategory
 import com.example.data.model.AnnualExpenseEntity
 import com.example.data.model.AnnualRecurrence
+import com.example.data.model.AppIconStyle
 import com.example.data.model.AppThemeMode
 import com.example.data.model.CachedExchangeRates
 import com.example.data.model.CreditCardStatementMode
@@ -216,6 +219,12 @@ class DebtRepository(
     suspend fun setGoldSpreadPercent(spreadPercent: Double) =
         reminderPreferences.setGoldSpreadPercent(spreadPercent)
 
+    suspend fun setAnimationsEnabled(enabled: Boolean) =
+        reminderPreferences.setAnimationsEnabled(enabled)
+
+    suspend fun setHapticsEnabled(enabled: Boolean) =
+        reminderPreferences.setHapticsEnabled(enabled)
+
     suspend fun setBillingCycleMode(mode: BillingCycleMode) =
         reminderPreferences.setBillingCycleMode(mode)
 
@@ -267,6 +276,36 @@ class DebtRepository(
 
     suspend fun setCustomPaydayOfMonth(day: Int?) {
         reminderPreferences.setCustomPaydayOfMonth(day)
+    }
+
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        reminderPreferences.setOnboardingCompleted(completed)
+    }
+
+    suspend fun setDemoModeActive(active: Boolean) {
+        reminderPreferences.setDemoModeActive(active)
+    }
+
+    suspend fun setAppIconStyle(style: AppIconStyle) {
+        reminderPreferences.setAppIconStyle(style)
+    }
+
+    suspend fun setCustomAppName(name: String) {
+        reminderPreferences.setCustomAppName(name)
+    }
+
+    suspend fun setCustomAppIconPath(path: String) {
+        reminderPreferences.setCustomAppIconPath(path)
+    }
+
+    suspend fun seedDemoPortfolio() {
+        DemoDataSeeder.seed(this)
+        reminderPreferences.setDemoModeActive(true)
+    }
+
+    suspend fun clearDemoPortfolio() {
+        DemoDataSeeder.clear(this)
+        reminderPreferences.setDemoModeActive(false)
     }
 
     suspend fun getGeminiPreferencesOnce(): GeminiPreferences =
@@ -517,28 +556,30 @@ class DebtRepository(
         markPaid: Boolean,
         currentRates: ExchangeRateState? = null,
     ): InstallmentToggleOutcome {
-        val existing = dao.getInstallmentByIdOnce(installmentId)
-        dao.setInstallmentPaid(
+        val snap = if (markPaid) resolveRateSnapshot(currentRates) else null
+        val result = dao.toggleInstallmentPaidTransaction(
             installmentId = installmentId,
-            isPaid = markPaid,
-            paidAtMillis = if (markPaid) System.currentTimeMillis() else null,
-        )
-        if (existing == null) return InstallmentToggleOutcome()
-        if (markPaid) {
-            maybeRollNextRecurringCycle(existing.debtId)
-        } else {
-            maybeCleanupOrphanRecurringCycle(existing.debtId, existing)
-        }
-        return maybeAutoUpdateArchiveState(
-            debtId = existing.debtId,
             markPaid = markPaid,
-            currentRates = currentRates,
+            paidAtMillis = if (markPaid) System.currentTimeMillis() else null,
+            todayEpochDay = DateUtils.todayEpochDay(),
+            usdRate = snap?.usd,
+            eurRate = snap?.eur,
+            goldGramRate = snap?.goldGram,
+            goldQuarterRate = snap?.goldQuarter,
         )
+        return result.toOutcome()
     }
 
     suspend fun snoozeInstallmentByDays(installmentId: Long, days: Long = 1L): Boolean {
         val existing = dao.getInstallmentByIdOnce(installmentId) ?: return false
         dao.updateInstallmentDueDate(installmentId, existing.dueDateEpochDay + days)
+        resyncDebtSummaryDatesAndTotal(existing.debtId)
+        return true
+    }
+
+    suspend fun restoreInstallmentDueDate(installmentId: Long, dueDateEpochDay: Long): Boolean {
+        val existing = dao.getInstallmentByIdOnce(installmentId) ?: return false
+        dao.updateInstallmentDueDate(installmentId, dueDateEpochDay)
         resyncDebtSummaryDatesAndTotal(existing.debtId)
         return true
     }
@@ -550,34 +591,28 @@ class DebtRepository(
         markPaid: Boolean = false,
         currentRates: ExchangeRateState? = null,
     ): InstallmentToggleOutcome {
-        val existing = dao.getInstallmentByIdOnce(installmentId)
-        dao.updateInstallmentAmountAndDate(
+        val snap = if (markPaid) resolveRateSnapshot(currentRates) else null
+        val result = dao.updateInstallmentTransaction(
             installmentId = installmentId,
-            amount = roundTwoDecimals(newAmount.coerceAtLeast(0.0)),
-            dueDateEpochDay = newDueDateEpochDay,
-            isAmountPending = false,
+            newAmount = newAmount,
+            newDueDateEpochDay = newDueDateEpochDay,
+            markPaid = markPaid,
+            paidAtMillis = if (markPaid) System.currentTimeMillis() else null,
+            todayEpochDay = DateUtils.todayEpochDay(),
+            usdRate = snap?.usd,
+            eurRate = snap?.eur,
+            goldGramRate = snap?.goldGram,
+            goldQuarterRate = snap?.goldQuarter,
         )
-        if (markPaid) {
-            dao.setInstallmentPaid(
-                installmentId = installmentId,
-                isPaid = true,
-                paidAtMillis = System.currentTimeMillis(),
-            )
-        }
-        if (existing != null) {
-            if (markPaid) {
-                maybeRollNextRecurringCycle(existing.debtId)
-            }
-            resyncDebtSummaryDatesAndTotal(existing.debtId)
-            if (markPaid) {
-                return maybeAutoUpdateArchiveState(
-                    debtId = existing.debtId,
-                    markPaid = true,
-                    currentRates = currentRates,
-                )
-            }
-        }
-        return InstallmentToggleOutcome()
+        return result.toOutcome()
+    }
+
+    private fun DaoArchiveTransition.toOutcome(): InstallmentToggleOutcome = when (transitionCode) {
+        DaoArchiveTransition.CODE_AUTO_ARCHIVED ->
+            InstallmentToggleOutcome(ArchiveTransition.AUTO_ARCHIVED, debtTitle)
+        DaoArchiveTransition.CODE_AUTO_RESTORED ->
+            InstallmentToggleOutcome(ArchiveTransition.AUTO_RESTORED, debtTitle)
+        else -> InstallmentToggleOutcome()
     }
 
     private suspend fun resyncDebtSummaryDatesAndTotal(debtId: Long) {
@@ -610,50 +645,6 @@ class DebtRepository(
             goldGram = goldGram?.let { roundTwoDecimals(it) },
             goldQuarter = goldQuarter?.let { roundTwoDecimals(it) },
         )
-    }
-
-    private suspend fun maybeAutoUpdateArchiveState(
-        debtId: Long,
-        markPaid: Boolean,
-        currentRates: ExchangeRateState?,
-    ): InstallmentToggleOutcome {
-        val dwi = dao.getDebtWithInstallmentsByIdOnce(debtId) ?: return InstallmentToggleOutcome()
-        val debt = dwi.debt
-        if (debt.isOpenEndedRecurring) return InstallmentToggleOutcome()
-
-        val allPaid = dwi.installments.isNotEmpty() && dwi.installments.all { it.isPaid }
-        if (markPaid && allPaid && !debt.isArchived) {
-            val snap = resolveRateSnapshot(currentRates)
-            val today = DateUtils.todayEpochDay()
-            dao.updateDebtArchiveState(
-                debtId = debt.id,
-                isArchived = true,
-                archivedAtEpochDay = today,
-                archivedUsdRate = snap.usd ?: debt.archivedUsdRate,
-                archivedEurRate = snap.eur ?: debt.archivedEurRate,
-                archivedGoldGramRate = snap.goldGram ?: debt.archivedGoldGramRate,
-                archivedGoldQuarterRate = snap.goldQuarter ?: debt.archivedGoldQuarterRate,
-            )
-            return InstallmentToggleOutcome(
-                transition = ArchiveTransition.AUTO_ARCHIVED,
-                debtTitle = debt.title,
-            )
-        } else if (!markPaid && debt.isArchived) {
-            dao.updateDebtArchiveState(
-                debtId = debt.id,
-                isArchived = false,
-                archivedAtEpochDay = debt.archivedAtEpochDay,
-                archivedUsdRate = debt.archivedUsdRate,
-                archivedEurRate = debt.archivedEurRate,
-                archivedGoldGramRate = debt.archivedGoldGramRate,
-                archivedGoldQuarterRate = debt.archivedGoldQuarterRate,
-            )
-            return InstallmentToggleOutcome(
-                transition = ArchiveTransition.AUTO_RESTORED,
-                debtTitle = debt.title,
-            )
-        }
-        return InstallmentToggleOutcome()
     }
 
     suspend fun updateDebtArchiveRates(
@@ -715,103 +706,8 @@ class DebtRepository(
         val goldQuarter: Double?,
     )
 
-    suspend fun addNextRecurringCycle(debtId: Long): Boolean {
-        val dwi = dao.getDebtWithInstallmentsByIdOnce(debtId) ?: return false
-        val debt = dwi.debt
-        if (debt.planType != PlanType.MONTHLY_RECURRING) return false
-        val sorted = dwi.sortedInstallments
-        val latest = sorted.lastOrNull()
-        val anchorDay = DateUtils.toDateParts(debt.firstDueDateEpochDay).day
-        val nextDue = if (latest != null) {
-            DateUtils.addMonthsAnchored(anchorDay, latest.dueDateEpochDay, 1)
-        } else {
-            DateUtils.addMonthsAnchored(anchorDay, debt.firstDueDateEpochDay, 1)
-        }
-        val isCard = debt.category == DebtCategory.CREDIT_CARD
-        val nextAmount = when {
-            isCard -> 0.0
-            latest != null && latest.amount > 0.0 -> latest.amount
-            else -> debt.principalAmount.coerceAtLeast(0.0)
-        }
-        val nextNumber = (sorted.maxOfOrNull { it.installmentNumber } ?: 0) + 1
-        dao.insertInstallments(
-            listOf(
-                InstallmentEntity(
-                    debtId = debt.id,
-                    installmentNumber = nextNumber,
-                    totalInstallments = nextNumber,
-                    amount = roundTwoDecimals(nextAmount),
-                    dueDateEpochDay = nextDue,
-                    isPaid = false,
-                    paidAtMillis = null,
-                    isAmountPending = isCard,
-                )
-            )
-        )
-        val refreshed = dao.getInstallmentsForDebtOnce(debt.id)
-        dao.updateDebt(
-            debt.copy(
-                installmentCount = refreshed.size,
-                firstDueDateEpochDay = refreshed.minOfOrNull { it.dueDateEpochDay } ?: debt.firstDueDateEpochDay,
-                maturityDateEpochDay = refreshed.maxOfOrNull { it.dueDateEpochDay } ?: nextDue,
-                totalAmount = roundTwoDecimals(refreshed.sumOf { it.amount }),
-            )
-        )
-        return true
-    }
-
-    private suspend fun maybeRollNextRecurringCycle(debtId: Long) {
-        val dwi = dao.getDebtWithInstallmentsByIdOnce(debtId) ?: return
-        val debt = dwi.debt
-        // Only auto-roll continuous monthly cycles: Credit Cards and Subscriptions/Bills.
-        // Overdraft (KMH) closes cleanly when its balance is paid; user can add a new cycle manually anytime.
-        val shouldAutoRoll = debt.planType == PlanType.MONTHLY_RECURRING &&
-            (debt.category == DebtCategory.CREDIT_CARD || debt.category == DebtCategory.SUBSCRIPTION_BILL)
-        if (!shouldAutoRoll) return
-        val hasAnyUnpaid = dwi.installments.any { !it.isPaid }
-        if (!hasAnyUnpaid) {
-            addNextRecurringCycle(debtId)
-        }
-    }
-
-    private suspend fun maybeCleanupOrphanRecurringCycle(
-        debtId: Long,
-        unpaidTarget: InstallmentEntity,
-    ) {
-        val dwi = dao.getDebtWithInstallmentsByIdOnce(debtId) ?: return
-        val debt = dwi.debt
-        val isAutoRollType = debt.planType == PlanType.MONTHLY_RECURRING &&
-            (debt.category == DebtCategory.CREDIT_CARD || debt.category == DebtCategory.SUBSCRIPTION_BILL)
-        if (!isAutoRollType) return
-
-        val sorted = dwi.sortedInstallments
-        val unpaidList = sorted.filter { !it.isPaid }
-        if (unpaidList.size < 2) return
-
-        val latest = sorted.lastOrNull() ?: return
-        val isTrailingAutoCreated = latest.id != unpaidTarget.id &&
-            !latest.isPaid &&
-            latest.paidAtMillis == null &&
-            latest.dueDateEpochDay > unpaidTarget.dueDateEpochDay &&
-            (latest.isAmountPending ||
-                (debt.category == DebtCategory.SUBSCRIPTION_BILL &&
-                    kotlin.math.abs(latest.amount - unpaidTarget.amount) < 0.01))
-
-        if (!isTrailingAutoCreated) return
-
-        dao.deleteInstallmentById(latest.id)
-        val refreshed = dao.getInstallmentsForDebtOnce(debt.id)
-        if (refreshed.isNotEmpty()) {
-            dao.updateDebt(
-                debt.copy(
-                    installmentCount = refreshed.size,
-                    firstDueDateEpochDay = refreshed.minOf { it.dueDateEpochDay },
-                    maturityDateEpochDay = refreshed.maxOf { it.dueDateEpochDay },
-                    totalAmount = roundTwoDecimals(refreshed.sumOf { it.amount }),
-                )
-            )
-        }
-    }
+    suspend fun addNextRecurringCycle(debtId: Long): Boolean =
+        dao.addNextRecurringCycleTransaction(debtId)
 
     suspend fun updateDebtRenewal(
         debtId: Long,
@@ -948,8 +844,7 @@ class DebtRepository(
     }
 
     suspend fun addContributionToGoal(goal: SavingsGoalEntity, delta: Double) {
-        val updated = roundTwoDecimals((goal.currentAmount + delta).coerceAtLeast(0.0))
-        dao.updateSavingsGoalAmount(goal.id, updated)
+        dao.incrementGoalAmount(goal.id, roundTwoDecimals(delta))
     }
 
     suspend fun deleteSavingsGoal(goalId: Long) {
@@ -1058,7 +953,12 @@ class DebtRepository(
     }
 
     suspend fun markAnnualExpensePaidAndAdvance(expense: AnnualExpenseEntity): Long {
-        val nextDue = DateUtils.addMonths(expense.nextDueDateEpochDay, expense.recurrence.monthsPerCycle)
+        val anchorDay = DateUtils.toDateParts(expense.nextDueDateEpochDay).day
+        val nextDue = DateUtils.addMonthsAnchored(
+            anchorDay = anchorDay,
+            fromEpochDay = expense.nextDueDateEpochDay,
+            monthsToAdd = expense.recurrence.monthsPerCycle,
+        )
         dao.updateAnnualExpenseDueDate(expense.id, nextDue)
         return nextDue
     }
@@ -1399,16 +1299,17 @@ class DebtRepository(
     ) {
         val canonical = symbol.trim().uppercase()
         val existing = dao.getStockQuoteBySymbolOnce(canonical)
+        val safeManualPrice = roundFourDecimals(manualPrice.coerceAtLeast(0.0))
         val updated = (existing ?: StockQuoteCacheEntity(
             symbol = canonical,
             displayCode = displayCode.ifBlank { canonical.substringBefore(".") },
             companyName = companyName,
             market = market,
             currency = currency,
-            regularMarketPrice = manualPrice,
+            regularMarketPrice = safeManualPrice,
         )).copy(
-            regularMarketPrice = roundFourDecimals(manualPrice.coerceAtLeast(0.0)),
-            previousClose = existing?.previousClose ?: manualPrice,
+            regularMarketPrice = safeManualPrice,
+            previousClose = safeManualPrice,
             changePercent = 0.0,
             lastUpdatedMillis = System.currentTimeMillis(),
             isManualOverride = true,
@@ -1417,13 +1318,18 @@ class DebtRepository(
     }
 
     suspend fun clearManualStockPriceOverride(symbol: String): Result<StockQuoteCacheEntity> {
-        return refreshStockQuote(symbol = symbol, overwriteManualOverride = true)
+        val canonical = symbol.trim().uppercase()
+        val existing = dao.getStockQuoteBySymbolOnce(canonical)
+        if (existing != null && existing.isManualOverride) {
+            dao.upsertStockQuote(existing.copy(isManualOverride = false))
+        }
+        return refreshStockQuote(symbol = canonical, overwriteManualOverride = true)
     }
 
     suspend fun exportBackupJson(
         includePersonalization: Boolean = true,
         includeVault: Boolean = false,
-    ): String {
+    ): String = withContext(Dispatchers.IO) {
         val debts = dao.getAllDebtsWithInstallmentsOnce()
         val incomes = dao.getAllIncomesOnce()
         val goals = dao.getAllSavingsGoalsOnce()
@@ -1495,7 +1401,7 @@ class DebtRepository(
         } else {
             null
         }
-        return BackupManager.exportToJson(
+        return@withContext BackupManager.exportToJson(
             debts = debts,
             incomes = incomes,
             goals = goals,
@@ -1537,7 +1443,7 @@ class DebtRepository(
     suspend fun applyBackupPayload(
         payload: BackupPayload,
         applyPersonalization: Boolean,
-    ): Int {
+    ): Int = withContext(Dispatchers.IO) {
         val encryptedVaultTriples = if (payload.hasVaultSection) {
             payload.vaultItems.map { item ->
                 val cleanPrimary = if (item.category == VaultCategory.IBAN_BANK) {
@@ -1615,7 +1521,7 @@ class DebtRepository(
         if (applyPersonalization && payload.personalization != null) {
             reminderPreferences.applyBackupPersonalization(payload.personalization)
         }
-        return payload.totalFinancialRecords
+        return@withContext payload.totalFinancialRecords
     }
 
     suspend fun importBackupJson(
@@ -1639,6 +1545,7 @@ class DebtRepository(
         runCatching { ReminderScheduler.cancelAllWork(appContext) }
         runCatching { appContext.cacheDir?.deleteRecursively() }
         runCatching { appContext.codeCacheDir?.deleteRecursively() }
+        runCatching { java.io.File(appContext.filesDir, "custom_app_icon.png").delete() }
     }
 
     suspend fun getCachedExchangeRatesOnce(): CachedExchangeRates? =
