@@ -470,10 +470,10 @@ class DebtRepository(
             isAutoPay = isAutoPay,
             tags = TagUtils.serializeTags(tags),
             notes = notes.trim(),
-            renewalPolicyType = if (hasRenewal) renewalCategory!!.name else "",
+            renewalPolicyType = if (hasRenewal) renewalCategory?.name.orEmpty() else "",
             renewalDateEpochDay = if (hasRenewal) renewalDateEpochDay else null,
             renewalWarningDaysBefore = if (hasRenewal) {
-                if (renewalWarningDaysBefore > 0) renewalWarningDaysBefore else renewalCategory!!.legalRenewalWindowDays
+                if (renewalWarningDaysBefore > 0) renewalWarningDaysBefore else (renewalCategory?.legalRenewalWindowDays ?: 0)
             } else {
                 0
             },
@@ -718,10 +718,10 @@ class DebtRepository(
         val hasRenewal = renewalCategory != null && renewalDateEpochDay != null
         dao.updateDebtRenewal(
             debtId = debtId,
-            renewalPolicyType = if (hasRenewal) renewalCategory!!.name else "",
+            renewalPolicyType = if (hasRenewal) renewalCategory?.name.orEmpty() else "",
             renewalDateEpochDay = if (hasRenewal) renewalDateEpochDay else null,
             renewalWarningDaysBefore = if (hasRenewal) {
-                if (renewalWarningDaysBefore > 0) renewalWarningDaysBefore else renewalCategory!!.legalRenewalWindowDays
+                if (renewalWarningDaysBefore > 0) renewalWarningDaysBefore else (renewalCategory?.legalRenewalWindowDays ?: 0)
             } else {
                 0
             },

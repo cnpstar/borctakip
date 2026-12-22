@@ -557,9 +557,10 @@ private fun VaultItemCard(
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    val revealed = if (isRevealed) decrypted else null
                     Text(
-                        text = if (isRevealed) {
-                            decrypted!!.primaryValue.ifBlank { entity.maskedPreview }
+                        text = if (revealed != null) {
+                            revealed.primaryValue.ifBlank { entity.maskedPreview }
                         } else {
                             entity.maskedPreview.ifBlank { "•••• ••••" }
                         },
@@ -570,21 +571,23 @@ private fun VaultItemCard(
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.testTag("vault_value_${entity.id}"),
                     )
-                    AnimatedVisibility(visible = isRevealed && decrypted != null) {
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            if (!decrypted?.secondaryValue.isNullOrBlank()) {
-                                Text(
-                                    text = "${entity.category.secondaryLabelTr}: ${decrypted!!.secondaryValue}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            if (!decrypted?.notes.isNullOrBlank()) {
-                                Text(
-                                    text = decrypted!!.notes,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                    AnimatedVisibility(visible = revealed != null) {
+                        if (revealed != null) {
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                if (revealed.secondaryValue.isNotBlank()) {
+                                    Text(
+                                        text = "${entity.category.secondaryLabelTr}: ${revealed.secondaryValue}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (revealed.notes.isNotBlank()) {
+                                    Text(
+                                        text = revealed.notes,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                     }

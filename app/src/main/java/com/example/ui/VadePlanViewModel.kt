@@ -107,6 +107,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -323,44 +324,6 @@ data class VadePlanUiState(
     val lastStockQuotesUpdatedMillis: Long = 0L,
 )
 
-private data class FilterSelection(
-    val categoryFilter: DebtCategory?,
-    val incomeCategoryFilter: IncomeCategory?,
-    val assetGroupFilter: SavingsAssetGroup?,
-    val ledgerFilter: LedgerFilter,
-    val searchQuery: String,
-    val selectedTag: String?,
-    val scheduleMonth: YearMonthKey,
-    val scheduleFilter: ScheduleStatusFilter,
-    val scheduleSelectedDayEpoch: Long?,
-    val reportMonth: YearMonthKey,
-    val simExtraMonthly: Double,
-    val simStrategy: PayoffStrategy,
-)
-
-private data class CoreDataBundle(
-    val debts: List<DebtWithInstallments>,
-    val incomes: List<IncomeEntity>,
-    val goals: List<SavingsGoalEntity>,
-    val ledger: List<PersonalLedgerEntity>,
-    val annualExpenses: List<AnnualExpenseEntity>,
-    val savingsAssets: List<SavingsAssetEntity>,
-    val settings: ReminderSettings,
-    val security: SecurityPreferences,
-    val extended: ExtendedPreferences,
-    val geminiPrefs: GeminiPreferences,
-    val personalization: PersonalizationPreferences,
-)
-
-private data class VaultAndStockBundle(
-    val vaultItems: List<VaultItemEntity>,
-    val portfolios: List<StockPortfolioEntity>,
-    val transactions: List<StockTransactionEntity>,
-    val quotes: List<StockQuoteCacheEntity>,
-    val selectedPortfolioId: Long?,
-    val isRefreshingQuotes: Boolean,
-)
-
 class VadePlanViewModel(
     private val repository: DebtRepository,
     private val appContext: Context,
@@ -431,6 +394,20 @@ class VadePlanViewModel(
         )
     }
 
+    private val heavyFilterSliceFlow = combine(
+        scheduleMonth,
+        reportMonth,
+        simExtraMonthly,
+        simStrategy,
+    ) { sMonth, rMonth, extra, strategy ->
+        HeavyFilterSlice(
+            scheduleMonth = sMonth,
+            reportMonth = rMonth,
+            simExtraMonthly = extra,
+            simStrategy = strategy,
+        )
+    }.distinctUntilChanged()
+
     private val financeFiltersFlow = combine(
         categoryFilter,
         incomeCategoryFilter,
@@ -441,37 +418,23 @@ class VadePlanViewModel(
         Quint(cat, incCat, lFilter, query, tag)
     }
 
-    private val scheduleAndReportFilters = combine(
-        scheduleMonth,
-        scheduleFilter,
-        scheduleSelectedDayEpoch,
-        reportMonth,
-    ) { sMonth, sFilter, sDay, rMonth ->
-        Quadruple(sMonth, sFilter, sDay, rMonth)
-    }
-
-    private val filtersFlow = combine(
+    private val lightFilterSliceFlow = combine(
         financeFiltersFlow,
         assetGroupFilter,
-        scheduleAndReportFilters,
-        simExtraMonthly,
-        simStrategy,
-    ) { fin, assetGrp, sr, extra, strategy ->
-        FilterSelection(
+        scheduleFilter,
+        scheduleSelectedDayEpoch,
+    ) { fin, assetGrp, sFilter, sDay ->
+        LightFilterSlice(
             categoryFilter = fin.first,
             incomeCategoryFilter = fin.second,
             assetGroupFilter = assetGrp,
             ledgerFilter = fin.third,
             searchQuery = fin.fourth,
             selectedTag = fin.fifth,
-            scheduleMonth = sr.first,
-            scheduleFilter = sr.second,
-            scheduleSelectedDayEpoch = sr.third,
-            reportMonth = sr.fourth,
-            simExtraMonthly = extra,
-            simStrategy = strategy,
+            scheduleFilter = sFilter,
+            scheduleSelectedDayEpoch = sDay,
         )
-    }
+    }.distinctUntilChanged()
 
     private val aiStateBundleFlow = combine(
         selectedAiFocus,
@@ -522,24 +485,39 @@ class VadePlanViewModel(
             selectedPortfolioId = selectedId,
             isRefreshingQuotes = refreshing,
         )
+    }.distinctUntilChanged()
+
+    /**
+     * Heavy financial analytics pipeline (payoff simulator, health score, stock portfolios,
+     * monthly 6-month trend report, payday buffer, milestones).
+     * Isolated from search typing and list filter chip taps via [distinctUntilChanged].
+     */
+    private val heavyAnalyticsFlow = combine(
+        coreBundleFlow.distinctUntilChanged(),
+        exchangeRateState,
+        vaultAndStockBundleFlow,
+        heavyFilterSliceFlow,
+    ) { bundle, fxState, vsBundle, heavyFilters ->
+        VadePlanStateAssembler.computeHeavySnapshot(
+            bundle = bundle,
+            fxState = fxState,
+            vaultAndStock = vsBundle,
+            heavyFilters = heavyFilters,
+        )
     }
 
     val uiState: StateFlow<VadePlanUiState> = combine(
-        coreBundleFlow,
-        exchangeRateState,
-        filtersFlow,
+        heavyAnalyticsFlow,
+        lightFilterSliceFlow,
         aiStateBundleFlow,
-        vaultAndStockBundleFlow,
-    ) { bundle, fxState, filters, aiQuad, vsBundle ->
-        buildUiState(
-            bundle = bundle,
-            fxState = fxState,
-            filters = filters,
+    ) { heavy, lightFilters, aiQuad ->
+        VadePlanStateAssembler.assembleUiState(
+            heavy = heavy,
+            light = lightFilters,
             aiFocus = aiQuad.first,
             aiState = aiQuad.second,
             keyTestState = aiQuad.third,
             aiHistory = aiQuad.fourth,
-            vaultAndStock = vsBundle,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -1119,7 +1097,7 @@ class VadePlanViewModel(
                 } else if (matchedInst != null && matchedInst.amount > 0.0) {
                     _feedbackEvents.tryEmit(
                         FinancialFeedbackEvent.PaymentMade(
-                            title = outcome.debtTitle.ifBlank { matchedDebt?.debt?.title ?: "Ödeme" },
+                            title = outcome.debtTitle.ifBlank { matchedDebt.debt.title.ifBlank { "Ödeme" } },
                             amountTry = matchedInst.amount,
                         )
                     )
@@ -2398,551 +2376,6 @@ class VadePlanViewModel(
         }
     }
 
-    private fun computeIncomeForPeriod(
-        incomes: List<IncomeEntity>,
-        period: BillingPeriodRange,
-    ): Double = computeIncomeForBillingPeriod(incomes, period)
-
-    private fun computeSalaryForPeriod(
-        incomes: List<IncomeEntity>,
-        period: BillingPeriodRange,
-    ): Double {
-        val monthlySalaries = incomes.filter { it.isActive && it.category == IncomeCategory.SALARY }
-        val inCurrentPeriod = computeIncomeForBillingPeriod(monthlySalaries, period)
-        return if (inCurrentPeriod > 0.0) {
-            inCurrentPeriod
-        } else {
-            monthlySalaries
-                .filter { it.frequency == IncomeFrequency.MONTHLY_RECURRING }
-                .sumOf { it.amount }
-        }
-    }
-
-    private fun buildDayDensities(
-        month: YearMonthKey,
-        monthItems: List<InstallmentWithDebt>,
-        today: Long,
-    ): List<DayDensityPoint> {
-        val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
-            clear()
-            set(java.util.Calendar.YEAR, month.year)
-            set(java.util.Calendar.MONTH, (month.month - 1).coerceIn(0, 11))
-            set(java.util.Calendar.DAY_OF_MONTH, 1)
-        }
-        val daysInMonth = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
-        val byDay = monthItems.groupBy { DateUtils.toDateParts(it.installment.dueDateEpochDay).day }
-
-        return (1..daysInMonth).map { day ->
-            val epochDay = DateUtils.epochDayOf(month.year, month.month, day)
-            val list = byDay[day].orEmpty()
-            DayDensityPoint(
-                dayOfMonth = day,
-                epochDay = epochDay,
-                totalAmount = list.sumOf { it.installment.amount },
-                unpaidAmount = list.filter { !it.installment.isPaid }.sumOf { it.installment.amount },
-                hasOverdue = list.any { !it.installment.isPaid && it.installment.dueDateEpochDay < today },
-                count = list.size,
-                hasUnpaidPending = list.any { !it.installment.isPaid && it.installment.isAmountPending },
-            )
-        }
-    }
-
-    private fun buildUiState(
-        bundle: CoreDataBundle,
-        fxState: ExchangeRateState,
-        filters: FilterSelection,
-        aiFocus: AiAdviceFocus,
-        aiState: AiAdvisorUiState,
-        keyTestState: GeminiKeyTestState,
-        aiHistory: List<SavedAiAnalysisItem>,
-        vaultAndStock: VaultAndStockBundle,
-    ): VadePlanUiState {
-        val debts = bundle.debts
-        val incomes = bundle.incomes
-        val ledger = bundle.ledger
-        val annualExpenses = bundle.annualExpenses
-        val personalization = bundle.personalization
-        val today = DateUtils.todayEpochDay()
-        val effectivePayday = bundle.extended.customPaydayOfMonth
-            ?: incomes.firstOrNull { it.isActive && it.category == IncomeCategory.SALARY }
-                ?.let { DateUtils.toDateParts(it.dateEpochDay).day }
-            ?: 15
-        val currentMonth = DateUtils.currentBillingYearMonth(
-            todayEpochDay = today,
-            mode = personalization.billingCycleMode,
-            paydayOfMonth = effectivePayday,
-        )
-        val currentBillingPeriod = DateUtils.resolveBillingPeriod(
-            yearMonth = currentMonth,
-            mode = personalization.billingCycleMode,
-            paydayOfMonth = effectivePayday,
-        )
-        val query = filters.searchQuery.trim().lowercase()
-
-        val allItems = debts.flatMap { dwi ->
-            dwi.installments.map { inst -> InstallmentWithDebt(inst, dwi.debt) }
-        }.sortedBy { it.installment.dueDateEpochDay }
-
-        val currentMonthItems = allItems.filter {
-            it.installment.dueDateEpochDay in currentBillingPeriod.startEpochDay..currentBillingPeriod.endEpochDay
-        }
-        val currentMonthTotal = currentMonthItems.sumOf { it.installment.amount }
-        val currentMonthPaid = currentMonthItems.filter { it.installment.isPaid }.sumOf { it.installment.amount }
-        val currentMonthRemaining = currentMonthItems.filter { !it.installment.isPaid }.sumOf { it.installment.amount }
-        val currentMonthProgress = if (currentMonthTotal > 0.0) {
-            (currentMonthPaid / currentMonthTotal).toFloat().coerceIn(0f, 1f)
-        } else {
-            0f
-        }
-
-        val currentMonthIncomeTotal = computeIncomeForPeriod(incomes, currentBillingPeriod)
-        val currentMonthSalaryTotal = computeSalaryForPeriod(incomes, currentBillingPeriod)
-        val currentMonthNetBalance = currentMonthIncomeTotal - currentMonthTotal
-
-        val salaryInUsd = fxState.usdToTry?.takeIf { it > 0.0 }?.let { rate ->
-            if (currentMonthSalaryTotal > 0.0) currentMonthSalaryTotal / rate else null
-        }
-        val salaryInEur = fxState.eurToTry?.takeIf { it > 0.0 }?.let { rate ->
-            if (currentMonthSalaryTotal > 0.0) currentMonthSalaryTotal / rate else null
-        }
-        val salaryInGoldGrams = fxState.goldGramTry?.takeIf { it > 0.0 }?.let { rate ->
-            if (currentMonthSalaryTotal > 0.0) currentMonthSalaryTotal / rate else null
-        }
-        val salaryInQuarterGold = fxState.goldQuarterTry?.takeIf { it > 0.0 }?.let { rate ->
-            if (currentMonthSalaryTotal > 0.0) currentMonthSalaryTotal / rate else null
-        }
-
-        val unpaidAll = allItems.filter { !it.installment.isPaid }
-        val totalActiveRemainingBalance = unpaidAll
-            .filter { it.debt.category != DebtCategory.SUBSCRIPTION_BILL }
-            .sumOf { it.installment.amount }
-
-        val debtFreeDate = DebtPayoffSimulator.computeDebtFreeDate(debts)
-        val debtFreeDays = debtFreeDate?.let { (it - today).coerceAtLeast(0L) } ?: 0L
-        val simulation = DebtPayoffSimulator.simulate(
-            debts = debts,
-            monthlyExtraPayment = filters.simExtraMonthly,
-            strategy = filters.simStrategy,
-        )
-
-        val overdueItems = unpaidAll.filter { it.installment.dueDateEpochDay < today }
-        val dueSoonItems = unpaidAll.filter {
-            val diff = DateUtils.daysUntil(it.installment.dueDateEpochDay, today)
-            diff in 0L..7L
-        }
-        val upcomingItems = unpaidAll.filter { it.installment.dueDateEpochDay >= today }
-
-        // Available tags across debts & annual expenses + custom tags
-        val availableTags = buildList {
-            debts.forEach { addAll(TagUtils.parseTags(it.debt.tags)) }
-            annualExpenses.forEach { addAll(TagUtils.parseTags(it.tags)) }
-        }.distinctBy { it.lowercase() }.sorted()
-
-        val allSelectableTags = buildList {
-            personalization.customTags.forEach { add(it.name) }
-            addAll(TagUtils.PRESET_TAGS)
-            addAll(availableTags)
-        }.distinctBy { it.lowercase() }
-
-        val tagCostSummary = filters.selectedTag?.let { tag ->
-            FinanceAnalyticsEngine.computeTagCostSummary(
-                tag = tag,
-                debts = debts,
-                annualExpenses = annualExpenses,
-                currentMonth = currentMonth,
-            )
-        }
-
-        val activeDebts = debts.filter { !it.isArchived }
-        val archivedDebts = debts
-            .filter { it.isArchived }
-            .sortedByDescending { it.effectiveArchivedDateEpochDay }
-
-        val filteredDebts = debts.filter { dwi ->
-            val catOk = filters.categoryFilter == null || dwi.debt.category == filters.categoryFilter
-            val tagOk = filters.selectedTag == null || TagUtils.hasTag(dwi.debt.tags, filters.selectedTag)
-            val queryOk = query.isBlank() ||
-                dwi.debt.title.lowercase().contains(query) ||
-                dwi.debt.institution.lowercase().contains(query) ||
-                dwi.debt.notes.lowercase().contains(query) ||
-                dwi.debt.tags.lowercase().contains(query)
-            catOk && tagOk && queryOk
-        }
-
-        val filteredActiveDebts = filteredDebts.filter { !it.isArchived }
-        val filteredArchivedDebts = filteredDebts
-            .filter { it.isArchived }
-            .sortedByDescending { it.effectiveArchivedDateEpochDay }
-
-        val filteredIncomes = incomes.filter { inc ->
-            val catOk = filters.incomeCategoryFilter == null || inc.category == filters.incomeCategoryFilter
-            val queryOk = query.isBlank() ||
-                inc.title.lowercase().contains(query) ||
-                inc.source.lowercase().contains(query) ||
-                inc.notes.lowercase().contains(query)
-            catOk && queryOk
-        }
-
-        // Savings Assets valuation & filtering
-        val evaluatedAssets = bundle.savingsAssets.map { asset ->
-            SavingsAssetValuation.evaluate(asset, fxState)
-        }
-        val filteredAssets = evaluatedAssets.filter { ev ->
-            val grpOk = filters.assetGroupFilter == null || ev.asset.assetType.group == filters.assetGroupFilter
-            val queryOk = query.isBlank() ||
-                ev.asset.title.lowercase().contains(query) ||
-                ev.asset.assetType.titleTr.lowercase().contains(query) ||
-                ev.asset.locationOrCustody.lowercase().contains(query) ||
-                ev.asset.notes.lowercase().contains(query)
-            grpOk && queryOk
-        }
-        val totalAssetsValueTry = evaluatedAssets.sumOf { it.currentValueTry ?: 0.0 }
-        val assetsWithCost = evaluatedAssets.filter { it.totalCostTry != null && it.currentValueTry != null }
-        val totalAssetsCostTry = assetsWithCost.sumOf { it.totalCostTry ?: 0.0 }
-        val totalAssetsProfitLossTry = if (assetsWithCost.isNotEmpty()) {
-            assetsWithCost.sumOf { it.profitLossTry ?: 0.0 }
-        } else {
-            null
-        }
-
-        // Personal ledger totals & filtering
-        val openLedger = ledger.filter { !it.isSettled }
-        val ledgerReceivableTry = openLedger
-            .filter { it.direction == LedgerDirection.RECEIVABLE }
-            .sumOf { FinanceAnalyticsEngine.convertLedgerToTry(it, fxState) ?: 0.0 }
-        val ledgerPayableTry = openLedger
-            .filter { it.direction == LedgerDirection.PAYABLE }
-            .sumOf { FinanceAnalyticsEngine.convertLedgerToTry(it, fxState) ?: 0.0 }
-
-        val filteredLedger = ledger.filter { entry ->
-            val statusOk = when (filters.ledgerFilter) {
-                LedgerFilter.ALL -> !entry.isSettled
-                LedgerFilter.RECEIVABLE -> !entry.isSettled && entry.direction == LedgerDirection.RECEIVABLE
-                LedgerFilter.PAYABLE -> !entry.isSettled && entry.direction == LedgerDirection.PAYABLE
-                LedgerFilter.SETTLED -> entry.isSettled
-            }
-            val queryOk = query.isBlank() ||
-                entry.personName.lowercase().contains(query) ||
-                entry.notes.lowercase().contains(query)
-            statusOk && queryOk
-        }
-
-        // Annual expenses totals & unified legal renewal alerts
-        val annualYearlyTotal = annualExpenses.sumOf { it.annualTotalAmount }
-        val annualMonthlyReserveTotal = annualExpenses.sumOf { it.monthlyReserveAmount }
-
-        val activeRenewalAlerts = buildList {
-            annualExpenses.forEach { exp ->
-                if (exp.isInRenewalWindow(today)) {
-                    add(
-                        RenewalAlertItem(
-                            source = RenewalAlertSource.ANNUAL_EXPENSE,
-                            sourceId = exp.id,
-                            title = exp.title,
-                            category = exp.category,
-                            dueDateEpochDay = exp.nextDueDateEpochDay,
-                            warningDaysBefore = exp.effectiveWarningDays,
-                            daysRemaining = exp.nextDueDateEpochDay - today,
-                            amount = exp.amount,
-                        )
-                    )
-                }
-            }
-            debts.forEach { dwi ->
-                val d = dwi.debt
-                val renewalDate = d.renewalDateEpochDay
-                if (renewalDate != null && d.isRenewalWindowActive(today)) {
-                    add(
-                        RenewalAlertItem(
-                            source = RenewalAlertSource.DEBT_POLICY,
-                            sourceId = d.id,
-                            title = d.title,
-                            category = d.renewalCategoryEnum ?: AnnualExpenseCategory.OTHER,
-                            dueDateEpochDay = renewalDate,
-                            warningDaysBefore = d.effectiveRenewalWarningDays,
-                            daysRemaining = renewalDate - today,
-                            amount = null,
-                        )
-                    )
-                }
-            }
-        }.sortedBy { it.daysRemaining }
-
-        // Payday buffer & Financial health
-        val paydayBuffer = FinanceAnalyticsEngine.computePaydayBuffer(
-            incomes = incomes,
-            unpaidInstallments = unpaidAll,
-            annualExpenses = annualExpenses,
-            customPaydayOfMonth = bundle.extended.customPaydayOfMonth,
-            todayEpochDay = today,
-        )
-
-        val financialHealth = FinanceAnalyticsEngine.computeHealthReport(
-            allInstallments = allItems,
-            overdueCount = overdueItems.size,
-            monthIncome = currentMonthIncomeTotal,
-            monthPlannedDebt = currentMonthTotal,
-            monthCompletionFraction = currentMonthProgress,
-            savingsGoals = bundle.goals,
-            annualExpenses = annualExpenses,
-            todayEpochDay = today,
-            dtiWarningPercent = personalization.dtiWarningPercent,
-            dtiCriticalPercent = personalization.dtiCriticalPercent,
-        )
-
-        val monthScheduleAll = allItems.filter {
-            DateUtils.yearMonthOf(it.installment.dueDateEpochDay) == filters.scheduleMonth
-        }
-        val dayDensities = buildDayDensities(filters.scheduleMonth, monthScheduleAll, today)
-
-        val statusFilteredSchedule = when (filters.scheduleFilter) {
-            ScheduleStatusFilter.ALL -> monthScheduleAll
-            ScheduleStatusFilter.PENDING -> monthScheduleAll.filter {
-                !it.installment.isPaid && it.installment.dueDateEpochDay >= today
-            }
-            ScheduleStatusFilter.OVERDUE -> monthScheduleAll.filter {
-                !it.installment.isPaid && it.installment.dueDateEpochDay < today
-            }
-            ScheduleStatusFilter.PAID -> monthScheduleAll.filter { it.installment.isPaid }
-        }
-
-        val finalScheduleItems = if (filters.scheduleSelectedDayEpoch != null) {
-            statusFilteredSchedule.filter { it.installment.dueDateEpochDay == filters.scheduleSelectedDayEpoch }
-        } else {
-            statusFilteredSchedule
-        }
-
-        val report = computeMonthlyReport(
-            allItems = allItems,
-            incomes = incomes,
-            reportMonth = filters.reportMonth,
-            billingCycleMode = personalization.billingCycleMode,
-            paydayOfMonth = effectivePayday,
-            today = today,
-        )
-
-        val vaultItems = vaultAndStock.vaultItems
-        val vaultItemsByDebtId = vaultItems
-            .filter { it.linkedDebtId != null }
-            .groupBy { it.linkedDebtId!! }
-        val vaultItemsByAnnualExpenseId = vaultItems
-            .filter { it.linkedAnnualExpenseId != null }
-            .groupBy { it.linkedAnnualExpenseId!! }
-
-        val stockPortfolios = vaultAndStock.portfolios
-        val stockTransactions = vaultAndStock.transactions
-        val stockQuotesBySymbol = vaultAndStock.quotes.associateBy { it.symbol.uppercase() }
-        val validSelectedPortfolioId = vaultAndStock.selectedPortfolioId?.takeIf { selId ->
-            stockPortfolios.any { it.id == selId }
-        }
-        val selectedPortfolioEntity = validSelectedPortfolioId?.let { id ->
-            stockPortfolios.firstOrNull { it.id == id }
-        }
-        val allStocksSummary = StockPortfolioCalculator.calculatePortfolioSummary(
-            portfolio = null,
-            transactions = stockTransactions,
-            quotesBySymbol = stockQuotesBySymbol,
-            fxRates = fxState,
-        )
-        val activeStockSummary = if (validSelectedPortfolioId == null) {
-            allStocksSummary
-        } else {
-            val portfolioTxs = stockTransactions.filter { it.portfolioId == validSelectedPortfolioId }
-            StockPortfolioCalculator.calculatePortfolioSummary(
-                portfolio = selectedPortfolioEntity,
-                transactions = portfolioTxs,
-                quotesBySymbol = stockQuotesBySymbol,
-                fxRates = fxState,
-            )
-        }
-        val lastStockQuotesUpdatedMillis = vaultAndStock.quotes.maxOfOrNull { it.lastUpdatedMillis } ?: 0L
-        val totalCombinedNetAssetsTry = totalAssetsValueTry + allStocksSummary.totalMarketValueTry
-        val netWorthTry = totalCombinedNetAssetsTry + ledgerReceivableTry - ledgerPayableTry - totalActiveRemainingBalance
-        val lastBackupTs = personalization.lastBackupTimestampMillis
-        val hasRecentBackup = lastBackupTs > 0L && (System.currentTimeMillis() - lastBackupTs) <= 30L * 86_400_000L
-        val milestones = MilestoneEngine.evaluate(
-            debtsCount = debts.size,
-            archivedDebtsCount = archivedDebts.size,
-            activeNonSubRemainingTry = totalActiveRemainingBalance,
-            overdueCount = overdueItems.size,
-            onTimeStreak = financialHealth.onTimeStreak,
-            monthIncomeTry = currentMonthIncomeTotal,
-            monthPlannedDebtTry = currentMonthTotal,
-            totalAssetsAndStocksTry = totalCombinedNetAssetsTry,
-            biometricLockEnabled = bundle.security.biometricLockEnabled,
-            hasRecentBackup = hasRecentBackup,
-        )
-
-        return VadePlanUiState(
-            isLoading = false,
-            debts = debts,
-            filteredDebts = filteredDebts,
-            activeDebts = activeDebts,
-            archivedDebts = archivedDebts,
-            filteredActiveDebts = filteredActiveDebts,
-            filteredArchivedDebts = filteredArchivedDebts,
-            selectedCategoryFilter = filters.categoryFilter,
-            searchQuery = filters.searchQuery,
-            selectedTag = filters.selectedTag,
-            availableTags = availableTags,
-            tagCostSummary = tagCostSummary,
-            incomes = incomes,
-            filteredIncomes = filteredIncomes,
-            selectedIncomeCategoryFilter = filters.incomeCategoryFilter,
-            personalLedger = ledger,
-            filteredPersonalLedger = filteredLedger,
-            ledgerFilter = filters.ledgerFilter,
-            ledgerReceivableTotalTry = ledgerReceivableTry,
-            ledgerPayableTotalTry = ledgerPayableTry,
-            annualExpenses = annualExpenses,
-            activeRenewalAlerts = activeRenewalAlerts,
-            annualYearlyTotal = annualYearlyTotal,
-            annualMonthlyReserveTotal = annualMonthlyReserveTotal,
-            savingsGoals = bundle.goals,
-            savingsAssets = bundle.savingsAssets,
-            evaluatedSavingsAssets = evaluatedAssets,
-            filteredSavingsAssets = filteredAssets,
-            selectedAssetGroupFilter = filters.assetGroupFilter,
-            totalAssetsValueTry = totalAssetsValueTry,
-            totalAssetsCostTry = totalAssetsCostTry,
-            totalAssetsProfitLossTry = totalAssetsProfitLossTry,
-            currentMonth = currentMonth,
-            currentMonthIncomeTotal = currentMonthIncomeTotal,
-            currentMonthSalaryTotal = currentMonthSalaryTotal,
-            currentMonthTotal = currentMonthTotal,
-            currentMonthPaid = currentMonthPaid,
-            currentMonthRemaining = currentMonthRemaining,
-            currentMonthNetBalance = currentMonthNetBalance,
-            currentMonthProgress = currentMonthProgress,
-            currentMonthPendingStatementsCount = currentMonthItems.count { !it.installment.isPaid && it.installment.isAmountPending },
-            totalActiveRemainingBalance = totalActiveRemainingBalance,
-            debtFreeDateEpochDay = debtFreeDate,
-            debtFreeDaysRemaining = debtFreeDays,
-            simulationResult = simulation,
-            paydayBuffer = paydayBuffer,
-            financialHealth = financialHealth,
-            salaryInUsd = salaryInUsd,
-            salaryInEur = salaryInEur,
-            salaryInGoldGrams = salaryInGoldGrams,
-            salaryInQuarterGold = salaryInQuarterGold,
-            exchangeRateState = fxState,
-            overdueItems = overdueItems,
-            dueSoonItems = dueSoonItems,
-            upcomingItems = upcomingItems,
-            scheduleMonth = filters.scheduleMonth,
-            scheduleFilter = filters.scheduleFilter,
-            scheduleSelectedDayEpoch = filters.scheduleSelectedDayEpoch,
-            scheduleDayDensities = dayDensities,
-            scheduleItems = finalScheduleItems,
-            reportMonth = filters.reportMonth,
-            monthlyReport = report,
-            reminderSettings = bundle.settings,
-            securityPreferences = bundle.security,
-            extendedPreferences = bundle.extended,
-            geminiPreferences = bundle.geminiPrefs,
-            personalization = personalization,
-            currentBillingPeriod = currentBillingPeriod,
-            allSelectableTags = allSelectableTags,
-            selectedAiFocus = aiFocus,
-            aiAdvisorState = aiState,
-            aiAnalysisHistory = aiHistory,
-            geminiKeyTestState = keyTestState,
-            vaultItems = vaultItems,
-            vaultItemsByDebtId = vaultItemsByDebtId,
-            vaultItemsByAnnualExpenseId = vaultItemsByAnnualExpenseId,
-            stockPortfolios = stockPortfolios,
-            stockTransactions = stockTransactions,
-            stockQuotesBySymbol = stockQuotesBySymbol,
-            selectedStockPortfolioId = validSelectedPortfolioId,
-            allStocksSummary = allStocksSummary,
-            activeStockPortfolioSummary = activeStockSummary,
-            totalCombinedNetAssetsTry = totalCombinedNetAssetsTry,
-            netWorthTry = netWorthTry,
-            milestones = milestones,
-            isRefreshingStockQuotes = vaultAndStock.isRefreshingQuotes,
-            lastStockQuotesUpdatedMillis = lastStockQuotesUpdatedMillis,
-        )
-    }
-
-    private fun computeMonthlyReport(
-        allItems: List<InstallmentWithDebt>,
-        incomes: List<IncomeEntity>,
-        reportMonth: YearMonthKey,
-        billingCycleMode: BillingCycleMode,
-        paydayOfMonth: Int,
-        today: Long,
-    ): MonthlyReportData {
-        val period = DateUtils.resolveBillingPeriod(
-            yearMonth = reportMonth,
-            mode = billingCycleMode,
-            paydayOfMonth = paydayOfMonth,
-        )
-        val totalIncome = computeIncomeForPeriod(incomes, period)
-        val monthItems = allItems.filter {
-            it.installment.dueDateEpochDay in period.startEpochDay..period.endEpochDay
-        }
-        val totalPlanned = monthItems.sumOf { it.installment.amount }
-        val totalPaid = monthItems.filter { it.installment.isPaid }.sumOf { it.installment.amount }
-        val totalRemaining = monthItems.filter { !it.installment.isPaid }.sumOf { it.installment.amount }
-        val overdueAmount = monthItems
-            .filter { !it.installment.isPaid && it.installment.dueDateEpochDay < today }
-            .sumOf { it.installment.amount }
-        val paidCount = monthItems.count { it.installment.isPaid }
-        val unpaidCount = monthItems.count { !it.installment.isPaid }
-        val pendingStatementsCount = monthItems.count { !it.installment.isPaid && it.installment.isAmountPending }
-        val completion = if (totalPlanned > 0.0) {
-            (totalPaid / totalPlanned).toFloat().coerceIn(0f, 1f)
-        } else {
-            0f
-        }
-
-        val categoryBreakdown = monthItems
-            .groupBy { it.debt.category }
-            .map { (cat, list) ->
-                val catTotal = list.sumOf { it.installment.amount }
-                val catPaid = list.filter { it.installment.isPaid }.sumOf { it.installment.amount }
-                CategoryBreakdownItem(
-                    category = cat,
-                    totalAmount = catTotal,
-                    paidAmount = catPaid,
-                    count = list.size,
-                    shareFraction = if (totalPlanned > 0.0) (catTotal / totalPlanned).toFloat() else 0f,
-                )
-            }
-            .sortedByDescending { it.totalAmount }
-
-        val trendMonths = (-2..3).map { offset -> reportMonth.plusMonths(offset) }
-        val trend = trendMonths.map { ym ->
-            val ymPeriod = DateUtils.resolveBillingPeriod(ym, billingCycleMode, paydayOfMonth)
-            val ymItems = allItems.filter {
-                it.installment.dueDateEpochDay in ymPeriod.startEpochDay..ymPeriod.endEpochDay
-            }
-            MonthlyTrendPoint(
-                yearMonth = ym,
-                paidAmount = ymItems.filter { it.installment.isPaid }.sumOf { it.installment.amount },
-                remainingAmount = ymItems.filter { !it.installment.isPaid }.sumOf { it.installment.amount },
-                incomeAmount = computeIncomeForPeriod(incomes, ymPeriod),
-            )
-        }
-
-        return MonthlyReportData(
-            yearMonth = reportMonth,
-            periodRange = period,
-            totalIncome = totalIncome,
-            totalPlanned = totalPlanned,
-            totalPaid = totalPaid,
-            totalRemaining = totalRemaining,
-            overdueAmount = overdueAmount,
-            paidCount = paidCount,
-            unpaidCount = unpaidCount,
-            pendingStatementsCount = pendingStatementsCount,
-            completionFraction = completion,
-            categoryBreakdown = categoryBreakdown,
-            sixMonthTrend = trend,
-            monthInstallments = monthItems,
-        )
-    }
-
     private data class Quadruple<A, B, C, D>(
         val first: A,
         val second: B,
@@ -2970,146 +2403,12 @@ class VadePlanViewModel(
     }
 
     companion object {
-        /**
-         * Builds the sanitized financial snapshot sent to Gemini AI.
-         * Includes aggregate stock portfolio totals (TRY value, BIST vs Foreign %, P&L, dividends)
-         * and STRICTLY EXCLUDES all Encrypted Vault items (IBAN, customer numbers, policy numbers, notes).
-         */
-        internal fun buildFinancialSnapshot(state: VadePlanUiState): String = buildString {
-            val today = DateUtils.todayEpochDay()
-            appendLine("Tarih: ${DateUtils.formatDateShort(today)} (${DateUtils.formatMonthYear(state.currentMonth)})")
-            appendLine("Finansal Sağlık Skoru: ${state.financialHealth.score}/100 (${state.financialHealth.gradeLabelTr})")
-            appendLine("Aylık Toplam Gelir: ${DateUtils.formatCurrency(state.currentMonthIncomeTotal, false)} (Maaş: ${DateUtils.formatCurrency(state.currentMonthSalaryTotal, false)})")
-            appendLine("Bu Ay Planlanan Borç: ${DateUtils.formatCurrency(state.currentMonthTotal, false)} | Ödenen: ${DateUtils.formatCurrency(state.currentMonthPaid, false)} | Kalan: ${DateUtils.formatCurrency(state.currentMonthRemaining, false)}")
-            appendLine("Aylık Net Kalan Bakiye: ${DateUtils.formatCurrency(state.currentMonthNetBalance, false)}")
-            appendLine("Tüm Aktif Kalan Borç Toplamı: ${DateUtils.formatCurrency(state.totalActiveRemainingBalance, false)}")
-            if (state.evaluatedSavingsAssets.isNotEmpty() || state.allStocksSummary.totalMarketValueTry > 0.0) {
-                appendLine("Toplam Net Varlık Portföyü (Maden/Döviz + Hisse): ${DateUtils.formatCurrency(state.totalCombinedNetAssetsTry, false)}")
-            }
-            if (state.evaluatedSavingsAssets.isNotEmpty()) {
-                appendLine("Maden / Döviz / Nakit Birikim Portföyü (Tahmini): ${DateUtils.formatCurrency(state.totalAssetsValueTry, false)}")
-            }
-            if (state.allStocksSummary.holdings.isNotEmpty() || state.allStocksSummary.closedHoldings.isNotEmpty()) {
-                val sp = state.allStocksSummary
-                val bistSlice = sp.marketAllocations.firstOrNull { it.key == "BIST" }
-                val foreignSlice = sp.marketAllocations.firstOrNull { it.key == "FOREIGN" }
-                val bistPct = ((bistSlice?.fraction ?: 0.0) * 100.0).toInt()
-                val foreignPct = ((foreignSlice?.fraction ?: 0.0) * 100.0).toInt()
-                val signOpen = if (sp.totalUnrealizedPnLTry >= 0.0) "+" else ""
-                val signReal = if (sp.totalRealizedPnLTry >= 0.0) "+" else ""
-                appendLine(
-                    "Hisse Senedi Portföyleri Özeti (${state.stockPortfolios.size} portföy, ${sp.openHoldingCount} açık hisse): " +
-                        "Toplam Değer ${DateUtils.formatCurrency(sp.totalMarketValueTry, false)}, " +
-                        "BIST %$bistPct / Yabancı %$foreignPct, " +
-                        "Açık K/Z $signOpen${DateUtils.formatCurrency(sp.totalUnrealizedPnLTry, false)}, " +
-                        "Realize K/Z $signReal${DateUtils.formatCurrency(sp.totalRealizedPnLTry, false)}, " +
-                        "Toplam Temettü ${DateUtils.formatCurrency(sp.totalDividendsTry, false)}"
-                )
-            }
-            appendLine("Geciken Ödeme Sayısı: ${state.overdueItems.size} (${DateUtils.formatCurrency(state.overdueItems.sumOf { it.installment.amount }, false)})")
-            appendLine("Maaş Gününe (${state.paydayBuffer.daysUntilPayday} gün) Gerekli Nakit Tamponu: ${DateUtils.formatCurrency(state.paydayBuffer.requiredBufferAmount, false)} (${state.paydayBuffer.itemsBeforePayday.size} ödeme)")
+        internal fun buildFinancialSnapshot(state: VadePlanUiState): String =
+            VadePlanStateAssembler.buildFinancialSnapshot(state)
 
-            val fx = state.exchangeRateState
-            if (fx.hasRates || fx.hasGoldRate) {
-                append("Güncel Kurlar: ")
-                fx.usdToTry?.let { append("USD=${DateUtils.formatCurrency(it, true)} ") }
-                fx.eurToTry?.let { append("EUR=${DateUtils.formatCurrency(it, true)} ") }
-                fx.goldGramTry?.let { append("24K Gram Altın=${DateUtils.formatCurrency(it, false)} ") }
-                fx.silverGramTry?.let { append("Gram Gümüş=${DateUtils.formatCurrency(it, true)}") }
-                appendLine()
-            }
-
-            appendLine()
-            appendLine("Aktif Borçlar:")
-            val activeDebts = state.debts.filter { it.remainingTotal > 0.01 }
-            if (activeDebts.isEmpty()) {
-                appendLine("- Aktif borç bulunmuyor.")
-            } else {
-                activeDebts.forEach { dwi ->
-                    val d = dwi.debt
-                    val unpaid = dwi.installments.filter { !it.isPaid }
-                    val avgMonthly = if (unpaid.isNotEmpty()) dwi.remainingTotal / unpaid.size else dwi.remainingTotal
-                    val rateInfo = if (d.hasInterestRate) {
-                        val eff = InterestCalculator.effectiveMonthlyRateForDebt(d)
-                        val taxLabel = if (d.includeKkdfBsmv) "KKDF+BSMV dahil" else "vergisiz"
-                        "Aylık Faiz: ${InterestCalculator.formatPercent(d.monthlyInterestRate)} (Efektif: ${InterestCalculator.formatPercent(eff)}, $taxLabel)"
-                    } else {
-                        "Faiz oranı girilmemiş"
-                    }
-                    val termProgress = if (d.planType == PlanType.INSTALLMENT && dwi.totalInstallmentCount > 1) {
-                        "${dwi.paidCount}/${dwi.totalInstallmentCount} taksit ödendi (${unpaid.size} kalan, ödenen ≈${DateUtils.formatCurrency(dwi.paidTotal, false)})"
-                    } else {
-                        "${unpaid.size} taksit"
-                    }
-                    appendLine("- ${d.title} [${d.category.titleTr}]: Kalan ${DateUtils.formatCurrency(dwi.remainingTotal, false)}, $termProgress (≈${DateUtils.formatCurrency(avgMonthly, false)}/ay), $rateInfo")
-                }
-            }
-
-            if (state.evaluatedSavingsAssets.isNotEmpty()) {
-                appendLine()
-                appendLine("Mevcut Varlıklar ve Değerli Maden Portföyü (Spot piyasa tahmini):")
-                state.evaluatedSavingsAssets.take(10).forEach { ev ->
-                    val qtyStr = SavingsAssetValuation.formatQuantity(ev.asset.quantity, ev.asset.assetType)
-                    val valStr = ev.currentValueTry?.let { DateUtils.formatCurrency(it, false) } ?: "kur bekleniyor"
-                    val plStr = ev.profitLossTry?.let { pl ->
-                        val sign = if (pl >= 0.0) "+" else ""
-                        " (K/Z: $sign${DateUtils.formatCurrency(pl, false)})"
-                    }.orEmpty()
-                    appendLine("- ${ev.asset.title} [${ev.asset.assetType.titleTr}]: $qtyStr ≈ $valStr$plStr")
-                }
-            }
-
-            if (state.annualExpenses.isNotEmpty() || state.activeRenewalAlerts.isNotEmpty()) {
-                appendLine()
-                appendLine("Yıllık Giderler & Yaklaşan Poliçeler (Aylık yedek hedefi: ${DateUtils.formatCurrency(state.annualMonthlyReserveTotal, false)}):")
-                state.activeRenewalAlerts.take(6).forEach { alert ->
-                    appendLine("- UYARI: ${alert.title} (${alert.category.shortTitleTr}), kalan gün: ${alert.daysRemaining}, tutar: ${alert.amount?.let { DateUtils.formatCurrency(it, false) } ?: "taksitli"}")
-                }
-                state.annualExpenses.take(6).forEach { exp ->
-                    val days = exp.nextDueDateEpochDay - today
-                    appendLine("- ${exp.title} (${exp.category.shortTitleTr}): ${DateUtils.formatCurrency(exp.amount, false)}, $days gün sonra")
-                }
-            }
-
-            if (state.savingsGoals.isNotEmpty()) {
-                appendLine()
-                appendLine("Birikim Hedefleri:")
-                state.savingsGoals.take(5).forEach { g ->
-                    appendLine("- ${g.title}: ${g.currentAmount}/${g.targetAmount} ${g.currency.code} (%${(g.progressFraction * 100).toInt()})")
-                }
-            }
-
-            if (state.ledgerReceivableTotalTry > 0.0 || state.ledgerPayableTotalTry > 0.0) {
-                appendLine()
-                appendLine("Kişisel Alacak/Borç: Alacak ${DateUtils.formatCurrency(state.ledgerReceivableTotalTry, false)}, Borç ${DateUtils.formatCurrency(state.ledgerPayableTotalTry, false)}")
-            }
-        }
-
-        /**
-         * Computes total active income for a billing period.
-         * Under PAYDAY_CYCLE, MONTHLY_RECURRING incomes are counted exactly ONCE per period
-         * (as long as their start date is on or before the period end), while ONE_TIME incomes
-         * are included iff their date falls inside [period.startEpochDay..period.endEpochDay].
-         */
         fun computeIncomeForBillingPeriod(
             incomes: List<IncomeEntity>,
             period: BillingPeriodRange,
-        ): Double {
-            return incomes.filter { it.isActive }.sumOf { income ->
-                val applies = when (income.frequency) {
-                    IncomeFrequency.MONTHLY_RECURRING -> {
-                        if (!period.isPaydayCycle) {
-                            period.yearMonth >= DateUtils.yearMonthOf(income.dateEpochDay)
-                        } else {
-                            income.dateEpochDay <= period.endEpochDay
-                        }
-                    }
-                    IncomeFrequency.ONE_TIME -> {
-                        income.dateEpochDay in period.startEpochDay..period.endEpochDay
-                    }
-                }
-                if (applies) income.amount else 0.0
-            }
-        }
+        ): Double = VadePlanStateAssembler.computeIncomeForBillingPeriod(incomes, period)
     }
 }

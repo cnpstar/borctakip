@@ -7,12 +7,25 @@
     <string name="nav_home">Özet</string>
     <string name="nav_debts">Finans</string>
     <string name="nav_schedule">Takvim</string>
+    <string name="nav_goals">Hedefler</string>
     <string name="nav_reports">Raporlar</string>
+
+    <!-- Top App Bar Titles & Actions -->
+    <string name="topbar_schedule_title">Ödeme Takvimi</string>
+    <string name="topbar_goals_title">Hedefler &amp; Simülatör</string>
+    <string name="topbar_reports_title">Aylık Raporlar</string>
+    <string name="topbar_smart_quick_add_cd">Hızlı Yaz (Akıllı Ekleme)</string>
+    <string name="topbar_vault_cd">Finansal Bilgi &amp; IBAN Kasası</string>
+    <string name="topbar_privacy_disable_cd">Gizlilik modunu kapat</string>
+    <string name="topbar_privacy_enable_cd">Gizlilik modunu aç</string>
 
     <!-- Common Actions -->
     <string name="action_add_debt">Borç Ekle</string>
     <string name="action_add_income">Gelir Ekle</string>
     <string name="action_add_asset">Varlık Ekle</string>
+    <string name="action_add_goal">Hedef Ekle</string>
+    <string name="action_add_stock">Hisse Ekle</string>
+    <string name="action_add_person">Kişi Ekle</string>
     <string name="action_save">Kaydet</string>
     <string name="action_cancel">İptal</string>
     <string name="action_delete">Sil</string>
@@ -20,7 +33,7 @@
     <string name="action_pay">Ödendi İşaretle</string>
     <string name="action_unpay">Ödemeyi Geri Al</string>
     <string name="action_share_report">Raporu Paylaş</string>
-    <string name="action_reminder_settings">Hatırlatma Ayarları</string>
+    <string name="action_reminder_settings">Ayarlar ve Kişiselleştirme</string>
     <string name="action_back">Geri</string>
     <string name="action_close">Kapat</string>
     <string name="action_allow_notifications">Bildirim İzni Ver</string>
@@ -52,6 +65,30 @@
     <string name="home_empty_desc">Kredi taksitleri, ek hesap kesimleri, nakit avans veya son ödeme tarihli borçlarınızı ekleyin; VadePlan vadesi gelmeden size hatırlatsın.</string>
     <string name="home_quick_start">Hızlı Borç Ekle</string>
 
+    <!-- Security & Lock Overlays -->
+    <string name="security_loading_cd">Güvenli yükleme</string>
+    <string name="security_privacy_shield_cd">Gizlilik kalkanı</string>
+    <string name="security_privacy_curtain_desc">Finansal verileriniz gizlilik kalkanı ile korunuyor.</string>
+    <string name="security_app_locked_cd">Uygulama kilitli</string>
+    <string name="security_biometric_desc">Finansal verileriniz donanım kripto kilidi ile korunuyor. Devam etmek için parmak izi, yüz tanıma veya cihaz şifrenizle doğrulayın.</string>
+    <string name="security_unlock_button">Kilidi Aç</string>
+    <string name="security_unlock_cooldown">Bekleyin (%1$d sn)</string>
+    <string name="security_clipboard_copied_autoclear">\"%1$s\" panoya kopyalandı (30 sn sonra otomatik temizlenir).</string>
+
+    <!-- Payday Dialog -->
+    <string name="payday_dialog_title">Maaş Günü Ayarı</string>
+    <string name="payday_dialog_desc">Maaş gününüze kadar elde tutmanız gereken nakit tamponu bu güne göre hesaplanır.</string>
+    <string name="payday_chip_label">Ayın %1$d\'i</string>
+    <string name="payday_custom_label">Özel Gün (1 - 31)</string>
+    <string name="payday_custom_error">1 ile 31 arasında bir gün girin</string>
+    <string name="payday_reset_auto">Gelir kaydındaki maaş gününü otomatik kullan</string>
+
+    <!-- Vault & Stocks -->
+    <string name="vault_hub_title">Finansal Bilgi &amp; IBAN Kasası</string>
+    <string name="stocks_disclaimer">Piyasa verileri bilgilendirme amaçlıdır, yatırım tavsiyesi değildir (YTD).</string>
+    <string name="backup_file_too_large">Yedek dosyası çok büyük (en fazla 10 MB desteklenir).</string>
+    <string name="backup_file_unreadable">Yedek dosyası okunamadı.</string>
+
     <!-- Notifications -->
     <string name="notif_channel_name">Ödeme Hatırlatmaları</string>
     <string name="notif_channel_desc">Kredi, ek hesap, nakit avans ve borç son ödeme tarihleri için hatırlatma bildirimleri</string>
@@ -76,8 +113,7 @@
     <string name="err_amount_required">Lütfen geçerli bir tutar girin.</string>
     <string name="err_installment_required">Taksit sayısı en az 1 olmalıdır.</string>
 
-    <!-- Widget & Extra -->
-    <string name="nav_goals">Hedefler</string>
+    <!-- Widget -->
     <string name="widget_name">VadePlan Ödeme Özeti</string>
     <string name="widget_description">Bu ay kalan borç tutarını, borçsuz tarihi ve yaklaşan 3 ödemeyi ana ekranda gösterir.</string>
 </resources>

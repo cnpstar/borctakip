@@ -619,7 +619,7 @@ fun AddEditStockTransactionSheet(
             ?: ""
     }
     val initialSplitFromText = remember(existingTx?.id) {
-        if (initialIsReverseSplit && existingTx != null) {
+        if (initialIsReverseSplit) {
             val inv = 1.0 / existingTx.splitMultiplier
             if (kotlin.math.abs(inv - kotlin.math.round(inv)) < 0.01) {
                 kotlin.math.round(inv).toLong().toString()
@@ -703,7 +703,7 @@ fun AddEditStockTransactionSheet(
         if (from > 0.0 && to > 0.0) to / from else 0.0
     }
 
-    val effectiveMaxSellShares = if (isEditing && existingTx?.type == StockTransactionType.SELL) {
+    val effectiveMaxSellShares = if (isEditing && existingTx.type == StockTransactionType.SELL) {
         maxAvailableShares + existingTx.quantity
     } else {
         maxAvailableShares

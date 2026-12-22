@@ -18,6 +18,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -154,6 +155,7 @@ import com.example.data.repository.ArchiveTransition
 import com.example.notifications.ReminderNotificationHelper
 import com.example.security.BiometricAuthHelper
 import com.example.security.BiometricLockController
+import com.example.security.ClipboardHelper
 import com.example.security.EncryptedBackupManager
 import com.example.security.VaultValidator
 import com.example.ui.AppIconManager
@@ -205,13 +207,18 @@ import com.example.ui.sheets.FinancialLabSheet
 import com.example.ui.sheets.ManualStockPriceDialog
 import com.example.ui.sheets.SmartQuickAddSheet
 import com.example.ui.sheets.StockSymbolSearchSheet
+import com.example.ui.shell.AdaptiveListDetailPane
+import com.example.ui.shell.BiometricLockOverlay
+import com.example.ui.shell.LoadingProtectionOverlay
+import com.example.ui.shell.PaydayPickerDialog
+import com.example.ui.shell.RecentsPrivacyCurtain
+import com.example.ui.shell.readBoundedUtf8Text
 import com.example.ui.theme.LocalVadeColors
 import com.example.ui.theme.VadePlanTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.util.Arrays
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -708,7 +715,7 @@ fun VadePlanApp(
     }
 
     val pickCustomIconLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent(),
+        contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
             scope.launch {
@@ -921,8 +928,15 @@ fun VadePlanApp(
             scope.launch {
                 val dec = viewModel.decryptVaultItem(entity)
                 if (dec.primaryValue.isNotBlank()) {
-                    copySensitiveToClipboard(context, dec.title, dec.primaryValue)
-                    snackbarHostState.showSnackbar("\"${dec.title}\" panoya kopyalandı.")
+                    ClipboardHelper.copySensitiveTextWithAutoClear(
+                        context = context,
+                        scope = scope,
+                        label = dec.title,
+                        text = dec.primaryValue,
+                    )
+                    snackbarHostState.showSnackbar(
+                        context.getString(R.string.security_clipboard_copied_autoclear, dec.title),
+                    )
                 } else {
                     snackbarHostState.showSnackbar("Bu kayıt çözülemedi veya boş.")
                 }
@@ -954,15 +968,189 @@ fun VadePlanApp(
             currentTab = VadeTab.HOME
         }
 
+        val renderStockDetailPane: @Composable () -> Unit = {
+            val stockHolding = selectedStockHolding
+            if (stockHolding != null) {
+                val detailPortfolioName = selectedStockDetailPortfolioId?.let { pid ->
+                    uiState.stockPortfolios.firstOrNull { it.id == pid }?.name
+                } ?: "Tüm Portföyler"
+                StockDetailScreen(
+                    holding = stockHolding,
+                    portfolioName = detailPortfolioName,
+                    isRefreshing = uiState.isRefreshingStockQuotes,
+                    snackbarHostState = snackbarHostState,
+                    onRefreshPrice = {
+                        viewModel.refreshSingleStockQuote(
+                            symbol = stockHolding.symbol,
+                            overwriteManualOverride = false,
+                        ) { ok ->
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    if (ok) "${stockHolding.displayCode} fiyatı güncellendi."
+                                    else "${stockHolding.displayCode} canlı fiyatı alınamadı.",
+                                )
+                            }
+                        }
+                    },
+                    onOpenManualPriceOverride = {
+                        showManualStockPriceDialog = true
+                    },
+                    onQuickAction = { actionType ->
+                        editingStockTxId = null
+                        pendingStockTxInitialTypeName = actionType.name
+                        pendingStockTargetSymbol = stockHolding.symbol
+                        pendingStockTargetDisplay = stockHolding.displayCode
+                        pendingStockTargetName = stockHolding.companyName
+                        pendingStockTargetMarketName = stockHolding.market.name
+                        pendingStockTargetCurrencyName = stockHolding.currency.name
+                        showAddEditStockTxSheet = true
+                    },
+                    onEditTransaction = { tx ->
+                        editingStockTxId = tx.id
+                        pendingStockTxInitialTypeName = tx.type.name
+                        pendingStockTargetSymbol = tx.symbol
+                        pendingStockTargetDisplay = tx.displayCode
+                        pendingStockTargetName = tx.companyName
+                        pendingStockTargetMarketName = tx.market.name
+                        pendingStockTargetCurrencyName = tx.currency.name
+                        showAddEditStockTxSheet = true
+                    },
+                    onBack = {
+                        selectedStockSymbol = null
+                        selectedStockDetailPortfolioId = null
+                    },
+                )
+            }
+        }
+
+        val renderDebtDetailPane: @Composable () -> Unit = {
+            val activeDebtDetail = selectedDebt
+            if (activeDebtDetail != null) {
+                DebtDetailScreen(
+                    debtWithInstallments = activeDebtDetail,
+                    exchangeRateState = uiState.exchangeRateState,
+                    linkedVaultItems = uiState.vaultItemsByDebtId[activeDebtDetail.debt.id].orEmpty(),
+                    showVaultModule = modules.showVault,
+                    onCopyVaultItem = copyVaultItem,
+                    onLinkNewVaultItem = {
+                        editingVaultItemId = null
+                        vaultInitialCategoryName = VaultCategory.IBAN_BANK.name
+                        vaultPrelinkDebtId = activeDebtDetail.debt.id
+                        vaultPrelinkAnnualId = null
+                        showAddVaultSheet = true
+                    },
+                    onBack = { selectedDebtId = null },
+                    onEditDebt = { editingDebtId = activeDebtDetail.debt.id },
+                    onToggleInstallmentPaid = { instId, markPaid ->
+                        viewModel.toggleInstallmentPaid(instId, markPaid) { outcome ->
+                            scope.launch {
+                                val msg = when (outcome.transition) {
+                                    ArchiveTransition.AUTO_ARCHIVED ->
+                                        "\"${outcome.debtTitle}\" tamamlandı ve Kredi Arşivi'ne taşındı!"
+                                    ArchiveTransition.AUTO_RESTORED ->
+                                        "\"${outcome.debtTitle}\" tekrar aktif borçlara alındı."
+                                    ArchiveTransition.NONE ->
+                                        if (markPaid) "Ödeme tamamlandı olarak işaretlendi." else "Ödeme bekleyen olarak geri alındı."
+                                }
+                                snackbarHostState.showSnackbar(msg)
+                            }
+                        }
+                    },
+                    onUpdateInstallment = { instId, newAmt, newDate, markPaid ->
+                        viewModel.updateInstallment(instId, newAmt, newDate, markPaid) { outcome ->
+                            scope.launch {
+                                val msg = when (outcome.transition) {
+                                    ArchiveTransition.AUTO_ARCHIVED ->
+                                        "\"${outcome.debtTitle}\" tamamlandı ve Kredi Arşivi'ne taşındı!"
+                                    ArchiveTransition.AUTO_RESTORED ->
+                                        "\"${outcome.debtTitle}\" tekrar aktif borçlara alındı."
+                                    ArchiveTransition.NONE ->
+                                        if (markPaid) "Ekstre tutarı kaydedildi ve ödendi işaretlendi!"
+                                        else "Tutar güncellendi: ${DateUtils.formatCurrency(newAmt)}"
+                                }
+                                snackbarHostState.showSnackbar(msg)
+                            }
+                        }
+                    },
+                    onUpdateDebtRenewal = { debtId, cat, date, warnDays ->
+                        viewModel.updateDebtRenewal(debtId, cat, date, warnDays) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    if (cat != null && date != null) {
+                                        "Poliçe yenileme tarihi güncellendi: ${DateUtils.formatDateShort(date)}"
+                                    } else {
+                                        "Poliçe yenileme uyarısı kaldırıldı."
+                                    },
+                                )
+                            }
+                        }
+                    },
+                    onUpdateDebtInterest = { debtId, principal, rate, includeTax, origTerm, priorPaid ->
+                        viewModel.updateDebtInterest(debtId, principal, rate, includeTax, origTerm, priorPaid) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    if (rate > 0.0) "Faiz ve maliyet bilgisi güncellendi."
+                                    else "Faiz bilgisi temizlendi.",
+                                )
+                            }
+                        }
+                    },
+                    onUpdateDebtArchiveRates = { debtId, closingDate, usd, eur, goldGram, goldQuarter ->
+                        viewModel.updateDebtArchiveRates(
+                            debtId = debtId,
+                            archivedAtEpochDay = closingDate,
+                            usdRate = usd,
+                            eurRate = eur,
+                            goldGramRate = goldGram,
+                            goldQuarterRate = goldQuarter,
+                        ) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Arşiv kapanış tarihi ve kurları güncellendi.")
+                            }
+                        }
+                    },
+                    onSetDebtArchived = { debtId, archived ->
+                        viewModel.setDebtArchived(debtId, archived) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    if (archived) "Kredi arşive taşındı ve kapanış kurları kaydedildi."
+                                    else "Kredi tekrar aktif borçlara alındı.",
+                                )
+                            }
+                        }
+                    },
+                    onAddNextRecurringCycle = { debtId ->
+                        viewModel.addNextRecurringCycle(debtId) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Yeni aylık dönem eklendi.")
+                            }
+                        }
+                    },
+                    onDeleteDebt = { debtId ->
+                        viewModel.deleteDebt(debtId)
+                        selectedDebtId = null
+                    },
+                    snackbarHostState = snackbarHostState,
+                )
+            }
+        }
+
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isExpandedScreen = maxWidth >= 840.dp
+        val useInlineListDetail = isExpandedScreen &&
+            !showSettingsHub &&
+            !showVaultHub &&
+            currentTab == VadeTab.DEBTS &&
+            (selectedStockHolding != null || selectedDebt != null)
+
         val activeOverlay = when {
             showSettingsHub -> AppOverlay.SETTINGS
             showVaultHub -> AppOverlay.VAULT
-            selectedStockHolding != null -> AppOverlay.STOCK_DETAIL
-            selectedDebt != null -> AppOverlay.DEBT_DETAIL
+            selectedStockHolding != null && !useInlineListDetail -> AppOverlay.STOCK_DETAIL
+            selectedDebt != null && !useInlineListDetail -> AppOverlay.DEBT_DETAIL
             else -> AppOverlay.MAIN
         }
 
-        Box(modifier = Modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = activeOverlay,
             transitionSpec = { vadeOverlayTransition(motionPrefs.animationsEnabled) },
@@ -1193,7 +1381,9 @@ fun VadePlanApp(
                     },
                     onPickCustomAppIcon = {
                         bypassNextLockOnce.set(true)
-                        pickCustomIconLauncher.launch("image/*")
+                        pickCustomIconLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
                     },
                     onClearCustomAppIcon = {
                         AppIconManager.clearCustomIconFile(context)
@@ -1270,169 +1460,10 @@ fun VadePlanApp(
             )
         }
         AppOverlay.STOCK_DETAIL -> {
-            val stockHolding = selectedStockHolding
-            if (stockHolding != null) {
-            val detailPortfolioName = selectedStockDetailPortfolioId?.let { pid ->
-                uiState.stockPortfolios.firstOrNull { it.id == pid }?.name
-            } ?: "Tüm Portföyler"
-            StockDetailScreen(
-                holding = stockHolding,
-                portfolioName = detailPortfolioName,
-                isRefreshing = uiState.isRefreshingStockQuotes,
-                snackbarHostState = snackbarHostState,
-                onRefreshPrice = {
-                    viewModel.refreshSingleStockQuote(
-                        symbol = stockHolding.symbol,
-                        overwriteManualOverride = false,
-                    ) { ok ->
-                        scope.launch {
-                            snackbarHostState.showSnackbar(
-                                if (ok) "${stockHolding.displayCode} fiyatı güncellendi."
-                                else "${stockHolding.displayCode} canlı fiyatı alınamadı."
-                            )
-                        }
-                    }
-                },
-                onOpenManualPriceOverride = {
-                    showManualStockPriceDialog = true
-                },
-                onQuickAction = { actionType ->
-                    editingStockTxId = null
-                    pendingStockTxInitialTypeName = actionType.name
-                    pendingStockTargetSymbol = stockHolding.symbol
-                    pendingStockTargetDisplay = stockHolding.displayCode
-                    pendingStockTargetName = stockHolding.companyName
-                    pendingStockTargetMarketName = stockHolding.market.name
-                    pendingStockTargetCurrencyName = stockHolding.currency.name
-                    showAddEditStockTxSheet = true
-                },
-                onEditTransaction = { tx ->
-                    editingStockTxId = tx.id
-                    pendingStockTxInitialTypeName = tx.type.name
-                    pendingStockTargetSymbol = tx.symbol
-                    pendingStockTargetDisplay = tx.displayCode
-                    pendingStockTargetName = tx.companyName
-                    pendingStockTargetMarketName = tx.market.name
-                    pendingStockTargetCurrencyName = tx.currency.name
-                    showAddEditStockTxSheet = true
-                },
-                onBack = {
-                    selectedStockSymbol = null
-                    selectedStockDetailPortfolioId = null
-                },
-            )
-            }
+            renderStockDetailPane()
         }
         AppOverlay.DEBT_DETAIL -> {
-            val activeDebtDetail = selectedDebt
-            if (activeDebtDetail != null) {
-            DebtDetailScreen(
-                debtWithInstallments = activeDebtDetail,
-                exchangeRateState = uiState.exchangeRateState,
-                linkedVaultItems = uiState.vaultItemsByDebtId[activeDebtDetail.debt.id].orEmpty(),
-                showVaultModule = modules.showVault,
-                onCopyVaultItem = copyVaultItem,
-                onLinkNewVaultItem = {
-                    editingVaultItemId = null
-                    vaultInitialCategoryName = VaultCategory.IBAN_BANK.name
-                    vaultPrelinkDebtId = activeDebtDetail.debt.id
-                    vaultPrelinkAnnualId = null
-                    showAddVaultSheet = true
-                },
-                onBack = { selectedDebtId = null },
-                onEditDebt = { editingDebtId = activeDebtDetail.debt.id },
-                onToggleInstallmentPaid = { instId, markPaid ->
-                    viewModel.toggleInstallmentPaid(instId, markPaid) { outcome ->
-                        scope.launch {
-                            val msg = when (outcome.transition) {
-                                ArchiveTransition.AUTO_ARCHIVED ->
-                                    "\"${outcome.debtTitle}\" tamamlandı ve Kredi Arşivi'ne taşındı!"
-                                ArchiveTransition.AUTO_RESTORED ->
-                                    "\"${outcome.debtTitle}\" tekrar aktif borçlara alındı."
-                                ArchiveTransition.NONE ->
-                                    if (markPaid) "Ödeme tamamlandı olarak işaretlendi." else "Ödeme bekleyen olarak geri alındı."
-                            }
-                            snackbarHostState.showSnackbar(msg)
-                        }
-                    }
-                },
-                onUpdateInstallment = { instId, newAmt, newDate, markPaid ->
-                    viewModel.updateInstallment(instId, newAmt, newDate, markPaid) { outcome ->
-                        scope.launch {
-                            val msg = when (outcome.transition) {
-                                ArchiveTransition.AUTO_ARCHIVED ->
-                                    "\"${outcome.debtTitle}\" tamamlandı ve Kredi Arşivi'ne taşındı!"
-                                ArchiveTransition.AUTO_RESTORED ->
-                                    "\"${outcome.debtTitle}\" tekrar aktif borçlara alındı."
-                                ArchiveTransition.NONE ->
-                                    if (markPaid) "Ekstre tutarı kaydedildi ve ödendi işaretlendi!"
-                                    else "Tutar güncellendi: ${DateUtils.formatCurrency(newAmt)}"
-                            }
-                            snackbarHostState.showSnackbar(msg)
-                        }
-                    }
-                },
-                onUpdateDebtRenewal = { debtId, cat, date, warnDays ->
-                    viewModel.updateDebtRenewal(debtId, cat, date, warnDays) {
-                        scope.launch {
-                            snackbarHostState.showSnackbar(
-                                if (cat != null && date != null) {
-                                    "Poliçe yenileme tarihi güncellendi: ${DateUtils.formatDateShort(date)}"
-                                } else {
-                                    "Poliçe yenileme uyarısı kaldırıldı."
-                                }
-                            )
-                        }
-                    }
-                },
-                onUpdateDebtInterest = { debtId, principal, rate, includeTax, origTerm, priorPaid ->
-                    viewModel.updateDebtInterest(debtId, principal, rate, includeTax, origTerm, priorPaid) {
-                        scope.launch {
-                            snackbarHostState.showSnackbar(
-                                if (rate > 0.0) "Faiz ve maliyet bilgisi güncellendi."
-                                else "Faiz bilgisi temizlendi."
-                            )
-                        }
-                    }
-                },
-                onUpdateDebtArchiveRates = { debtId, closingDate, usd, eur, goldGram, goldQuarter ->
-                    viewModel.updateDebtArchiveRates(
-                        debtId = debtId,
-                        archivedAtEpochDay = closingDate,
-                        usdRate = usd,
-                        eurRate = eur,
-                        goldGramRate = goldGram,
-                        goldQuarterRate = goldQuarter,
-                    ) {
-                        scope.launch {
-                            snackbarHostState.showSnackbar("Arşiv kapanış tarihi ve kurları güncellendi.")
-                        }
-                    }
-                },
-                onSetDebtArchived = { debtId, archived ->
-                    viewModel.setDebtArchived(debtId, archived) {
-                        scope.launch {
-                            snackbarHostState.showSnackbar(
-                                if (archived) "Kredi arşive taşındı ve kapanış kurları kaydedildi."
-                                else "Kredi tekrar aktif borçlara alındı."
-                            )
-                        }
-                    }
-                },
-                onAddNextRecurringCycle = { debtId ->
-                    viewModel.addNextRecurringCycle(debtId) {
-                        scope.launch {
-                            snackbarHostState.showSnackbar("Yeni aylık dönem eklendi.")
-                        }
-                    }
-                },
-                onDeleteDebt = { debtId ->
-                    viewModel.deleteDebt(debtId)
-                    selectedDebtId = null
-                },
-                snackbarHostState = snackbarHostState,
-            )
-            }
+            renderDebtDetailPane()
         }
         AppOverlay.MAIN -> {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -1528,9 +1559,9 @@ fun VadePlanApp(
                                                 text = when (currentTab) {
                                                     VadeTab.HOME -> effectiveAppName
                                                     VadeTab.DEBTS -> stringResource(R.string.nav_debts)
-                                                    VadeTab.SCHEDULE -> "Ödeme Takvimi"
-                                                    VadeTab.GOALS -> "Hedefler & Simülatör"
-                                                    VadeTab.REPORTS -> "Aylık Raporlar"
+                                                    VadeTab.SCHEDULE -> stringResource(R.string.topbar_schedule_title)
+                                                    VadeTab.GOALS -> stringResource(R.string.topbar_goals_title)
+                                                    VadeTab.REPORTS -> stringResource(R.string.topbar_reports_title)
                                                 },
                                                 style = MaterialTheme.typography.headlineSmall,
                                                 fontWeight = FontWeight.Bold,
@@ -1554,7 +1585,7 @@ fun VadePlanApp(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Filled.Bolt,
-                                            contentDescription = "Hızlı Yaz (Akıllı Ekleme)",
+                                            contentDescription = stringResource(R.string.topbar_smart_quick_add_cd),
                                             tint = MaterialTheme.colorScheme.tertiary,
                                         )
                                     }
@@ -1565,7 +1596,7 @@ fun VadePlanApp(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Filled.Lock,
-                                                contentDescription = "Finansal Bilgi & IBAN Kasası",
+                                                contentDescription = stringResource(R.string.topbar_vault_cd),
                                                 tint = MaterialTheme.colorScheme.secondary,
                                             )
                                         }
@@ -1581,9 +1612,9 @@ fun VadePlanApp(
                                                 Icons.Filled.Visibility
                                             },
                                             contentDescription = if (privacyOn) {
-                                                "Gizlilik modunu kapat"
+                                                stringResource(R.string.topbar_privacy_disable_cd)
                                             } else {
-                                                "Gizlilik modunu aç"
+                                                stringResource(R.string.topbar_privacy_enable_cd)
                                             },
                                             tint = if (privacyOn) {
                                                 MaterialTheme.colorScheme.tertiary
@@ -1697,11 +1728,11 @@ fun VadePlanApp(
                                     label = "fab_content_color",
                                 )
                                 val fabLabel = when {
-                                    isGoalMode -> "Hedef Ekle"
+                                    isGoalMode -> stringResource(R.string.action_add_goal)
                                     isIncomeMode -> stringResource(R.string.action_add_income)
-                                    isStockMode -> "Hisse Ekle"
+                                    isStockMode -> stringResource(R.string.action_add_stock)
                                     isAssetMode -> stringResource(R.string.action_add_asset)
-                                    isPeopleMode -> "Kişi Ekle"
+                                    isPeopleMode -> stringResource(R.string.action_add_person)
                                     else -> stringResource(R.string.action_add_debt)
                                 }
                                 ExtendedFloatingActionButton(
@@ -1794,7 +1825,10 @@ fun VadePlanApp(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .widthIn(max = 680.dp),
+                                    .then(
+                                        if (useInlineListDetail) Modifier
+                                        else Modifier.widthIn(max = if (isExpandedScreen) 920.dp else 680.dp),
+                                    ),
                             ) {
                                 AnimatedContent(
                                     targetState = currentTab,
@@ -1899,121 +1933,136 @@ fun VadePlanApp(
                                         onOpenVault = { showVaultHub = true },
                                     )
 
-                                    VadeTab.DEBTS -> DebtsScreen(
-                                        uiState = uiState,
-                                        activeSegment = financeSegment,
-                                        onSelectSegment = { financeSegment = it },
-                                        onUpdateSearchQuery = viewModel::setSearchQuery,
-                                        onSelectCategory = viewModel::selectCategoryFilter,
-                                        onSelectTag = viewModel::selectTag,
-                                        onSelectIncomeCategory = viewModel::selectIncomeCategoryFilter,
-                                        onSelectAssetGroup = viewModel::selectAssetGroupFilter,
-                                        onSelectLedgerFilter = viewModel::selectLedgerFilter,
-                                        onOpenDebtDetail = { debtId -> selectedDebtId = debtId },
-                                        onAddDebt = { category ->
-                                            addSheetInitialCategory = category
-                                            showAddDebtSheet = true
-                                        },
-                                        onAddIncome = { category ->
-                                            editingIncomeId = null
-                                            addIncomeInitialCategory = category
-                                            showAddIncomeSheet = true
-                                        },
-                                        onEditIncome = { income ->
-                                            editingIncomeId = income.id
-                                            addIncomeInitialCategory = income.category
-                                            showAddIncomeSheet = true
-                                        },
-                                        onToggleIncomeActive = { id, active ->
-                                            viewModel.setIncomeActive(id, active)
-                                        },
-                                        onAddSavingsAsset = { assetType ->
-                                            editingAssetId = null
-                                            addAssetInitialType = assetType
-                                            showAddAssetSheet = true
-                                        },
-                                        onEditSavingsAsset = { asset ->
-                                            editingAssetId = asset.id
-                                            addAssetInitialType = asset.assetType
-                                            showAddAssetSheet = true
-                                        },
-                                        onRefreshRates = viewModel::refreshExchangeRates,
-                                        onUpdateDebtArchiveRates = { debtId, closingDate, usd, eur, goldGram, goldQuarter ->
-                                            viewModel.updateDebtArchiveRates(
-                                                debtId = debtId,
-                                                archivedAtEpochDay = closingDate,
-                                                usdRate = usd,
-                                                eurRate = eur,
-                                                goldGramRate = goldGram,
-                                                goldQuarterRate = goldQuarter,
-                                            ) {
-                                                scope.launch {
-                                                    snackbarHostState.showSnackbar("Kredi arşivi kapanış kurları güncellendi.")
-                                                }
-                                            }
-                                        },
-                                        onAddPersonalLedger = { direction ->
-                                            editingLedgerId = null
-                                            addLedgerInitialDirection = direction
-                                            showAddLedgerSheet = true
-                                        },
-                                        onEditPersonalLedger = { entry ->
-                                            editingLedgerId = entry.id
-                                            addLedgerInitialDirection = entry.direction
-                                            showAddLedgerSheet = true
-                                        },
-                                        onTogglePersonalLedgerSettled = { entry, settled ->
-                                            viewModel.togglePersonalLedgerSettled(entry.id, settled)
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar(
-                                                    if (settled) "${entry.personName} kaydı kapatıldı."
-                                                    else "${entry.personName} kaydı yeniden açıldı."
-                                                )
-                                            }
-                                        },
-                                        onSharePersonalLedgerReminder = { entry ->
-                                            val msg = viewModel.buildPersonalLedgerShareMessage(entry)
-                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/plain"
-                                                putExtra(Intent.EXTRA_TEXT, msg)
-                                            }
-                                            bypassNextLockOnce.set(true)
-                                            context.startActivity(
-                                                Intent.createChooser(shareIntent, "Hatırlatma Mesajı Gönder")
-                                            )
-                                        },
-                                        assetsSubTab = assetsSubTab,
-                                        onSelectAssetsSubTab = { assetsSubTab = it },
-                                        onSelectStockPortfolio = viewModel::selectStockPortfolio,
-                                        onAddStockPortfolio = {
-                                            editingPortfolioId = null
-                                            showAddEditPortfolioSheet = true
-                                        },
-                                        onEditStockPortfolio = { portfolio ->
-                                            editingPortfolioId = portfolio.id
-                                            showAddEditPortfolioSheet = true
-                                        },
-                                        onAddStockTransaction = {
-                                            showStockSearchSheet = true
-                                        },
-                                        onOpenStockDetail = { symbol, portfolioId ->
-                                            selectedStockSymbol = symbol
-                                            selectedStockDetailPortfolioId = portfolioId
-                                        },
-                                        onRefreshStockQuotes = { forceFullHistory ->
-                                            viewModel.refreshAllStockQuotes(
-                                                forceRefresh = true,
-                                                range = if (forceFullHistory) "max" else "1y",
-                                            ) { count ->
-                                                if (!forceFullHistory) {
+                                    VadeTab.DEBTS -> AdaptiveListDetailPane(
+                                        showTwoPane = useInlineListDetail,
+                                        listPane = {
+                                            DebtsScreen(
+                                                uiState = uiState,
+                                                activeSegment = financeSegment,
+                                                onSelectSegment = { financeSegment = it },
+                                                onUpdateSearchQuery = viewModel::setSearchQuery,
+                                                onSelectCategory = viewModel::selectCategoryFilter,
+                                                onSelectTag = viewModel::selectTag,
+                                                onSelectIncomeCategory = viewModel::selectIncomeCategoryFilter,
+                                                onSelectAssetGroup = viewModel::selectAssetGroupFilter,
+                                                onSelectLedgerFilter = viewModel::selectLedgerFilter,
+                                                onOpenDebtDetail = { debtId ->
+                                                    selectedStockSymbol = null
+                                                    selectedStockDetailPortfolioId = null
+                                                    selectedDebtId = debtId
+                                                },
+                                                onAddDebt = { category ->
+                                                    addSheetInitialCategory = category
+                                                    showAddDebtSheet = true
+                                                },
+                                                onAddIncome = { category ->
+                                                    editingIncomeId = null
+                                                    addIncomeInitialCategory = category
+                                                    showAddIncomeSheet = true
+                                                },
+                                                onEditIncome = { income ->
+                                                    editingIncomeId = income.id
+                                                    addIncomeInitialCategory = income.category
+                                                    showAddIncomeSheet = true
+                                                },
+                                                onToggleIncomeActive = { id, active ->
+                                                    viewModel.setIncomeActive(id, active)
+                                                },
+                                                onAddSavingsAsset = { assetType ->
+                                                    editingAssetId = null
+                                                    addAssetInitialType = assetType
+                                                    showAddAssetSheet = true
+                                                },
+                                                onEditSavingsAsset = { asset ->
+                                                    editingAssetId = asset.id
+                                                    addAssetInitialType = asset.assetType
+                                                    showAddAssetSheet = true
+                                                },
+                                                onRefreshRates = viewModel::refreshExchangeRates,
+                                                onUpdateDebtArchiveRates = { debtId, closingDate, usd, eur, goldGram, goldQuarter ->
+                                                    viewModel.updateDebtArchiveRates(
+                                                        debtId = debtId,
+                                                        archivedAtEpochDay = closingDate,
+                                                        usdRate = usd,
+                                                        eurRate = eur,
+                                                        goldGramRate = goldGram,
+                                                        goldQuarterRate = goldQuarter,
+                                                    ) {
+                                                        scope.launch {
+                                                            snackbarHostState.showSnackbar("Kredi arşivi kapanış kurları güncellendi.")
+                                                        }
+                                                    }
+                                                },
+                                                onAddPersonalLedger = { direction ->
+                                                    editingLedgerId = null
+                                                    addLedgerInitialDirection = direction
+                                                    showAddLedgerSheet = true
+                                                },
+                                                onEditPersonalLedger = { entry ->
+                                                    editingLedgerId = entry.id
+                                                    addLedgerInitialDirection = entry.direction
+                                                    showAddLedgerSheet = true
+                                                },
+                                                onTogglePersonalLedgerSettled = { entry, settled ->
+                                                    viewModel.togglePersonalLedgerSettled(entry.id, settled)
                                                     scope.launch {
                                                         snackbarHostState.showSnackbar(
-                                                            if (count > 0) "$count hissenin fiyatı güncellendi."
-                                                            else "Güncel fiyatlar alınamadı veya portföy boş."
+                                                            if (settled) "${entry.personName} kaydı kapatıldı."
+                                                            else "${entry.personName} kaydı yeniden açıldı.",
                                                         )
                                                     }
-                                                }
-                                            }
+                                                },
+                                                onSharePersonalLedgerReminder = { entry ->
+                                                    val msg = viewModel.buildPersonalLedgerShareMessage(entry)
+                                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "text/plain"
+                                                        putExtra(Intent.EXTRA_TEXT, msg)
+                                                    }
+                                                    bypassNextLockOnce.set(true)
+                                                    context.startActivity(
+                                                        Intent.createChooser(shareIntent, "Hatırlatma Mesajı Gönder"),
+                                                    )
+                                                },
+                                                assetsSubTab = assetsSubTab,
+                                                onSelectAssetsSubTab = { assetsSubTab = it },
+                                                onSelectStockPortfolio = viewModel::selectStockPortfolio,
+                                                onAddStockPortfolio = {
+                                                    editingPortfolioId = null
+                                                    showAddEditPortfolioSheet = true
+                                                },
+                                                onEditStockPortfolio = { portfolio ->
+                                                    editingPortfolioId = portfolio.id
+                                                    showAddEditPortfolioSheet = true
+                                                },
+                                                onAddStockTransaction = {
+                                                    showStockSearchSheet = true
+                                                },
+                                                onOpenStockDetail = { symbol, portfolioId ->
+                                                    selectedDebtId = null
+                                                    selectedStockSymbol = symbol
+                                                    selectedStockDetailPortfolioId = portfolioId
+                                                },
+                                                onRefreshStockQuotes = { forceFullHistory ->
+                                                    viewModel.refreshAllStockQuotes(
+                                                        forceRefresh = true,
+                                                        range = if (forceFullHistory) "max" else "1y",
+                                                    ) { count ->
+                                                        if (!forceFullHistory) {
+                                                            scope.launch {
+                                                                snackbarHostState.showSnackbar(
+                                                                    if (count > 0) "$count hissenin fiyatı güncellendi."
+                                                                    else "Güncel fiyatlar alınamadı veya portföy boş.",
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        },
+                                        detailPane = when {
+                                            selectedStockHolding != null -> renderStockDetailPane
+                                            selectedDebt != null -> renderDebtDetailPane
+                                            else -> null
                                         },
                                     )
 
@@ -3030,316 +3079,5 @@ fun VadePlanApp(
             )
         }
     }
-}
-
-private fun copySensitiveToClipboard(context: Context, label: String, text: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    val clip = ClipData.newPlainText(label, text).apply {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            description.extras = PersistableBundle().apply {
-                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-            }
-        }
-    }
-    clipboard.setPrimaryClip(clip)
-}
-
-private fun readBoundedUtf8Text(
-    context: Context,
-    uri: Uri,
-    maxBytes: Long,
-): String {
-    context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
-        if (afd.length > maxBytes) {
-            error("Yedek dosyası çok büyük (en fazla 10 MB desteklenir).")
-        }
-    }
-    val input = context.contentResolver.openInputStream(uri)
-        ?: error("Yedek dosyası okunamadı.")
-    input.use { stream ->
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(8192)
-        var total = 0L
-        while (true) {
-            val read = stream.read(buf)
-            if (read <= 0) break
-            total += read
-            if (total > maxBytes) {
-                error("Yedek dosyası çok büyük (en fazla 10 MB desteklenir).")
-            }
-            out.write(buf, 0, read)
-        }
-        return out.toString(Charsets.UTF_8.name())
-    }
-}
-
-@Composable
-private fun LoadingProtectionOverlay() {
-    Surface(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("loading_protection_screen"),
-        color = MaterialTheme.colorScheme.background,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(32.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(76.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Lock,
-                    contentDescription = "Güvenli yükleme",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(34.dp),
-                )
-            }
-            Spacer(modifier = Modifier.height(18.dp))
-            Text(
-                text = stringResource(R.string.app_name),
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-            CircularProgressIndicator(
-                modifier = Modifier.size(28.dp),
-                strokeWidth = 3.dp,
-            )
-        }
-    }
-}
-
-@Composable
-private fun RecentsPrivacyCurtain(appName: String = "VadePlan") {
-    Surface(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("recents_privacy_curtain"),
-        color = MaterialTheme.colorScheme.background,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(32.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(80.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Security,
-                    contentDescription = "Gizlilik kalkanı",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(38.dp),
-                )
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = appName,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Finansal verileriniz gizlilik kalkanı ile korunuyor.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-        }
-    }
-}
-
-@Composable
-private fun BiometricLockOverlay(
-    appName: String = "VadePlan",
-    errorMessage: String?,
-    cooldownSeconds: Int,
-    onAuthenticate: () -> Unit,
-) {
-    LaunchedEffect(Unit) {
-        if (cooldownSeconds == 0) {
-            onAuthenticate()
-        }
-    }
-
-    Surface(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("biometric_lock_screen"),
-        color = MaterialTheme.colorScheme.background,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(32.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(84.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Lock,
-                    contentDescription = "Uygulama kilitli",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(40.dp),
-                )
-            }
-
-            Spacer(modifier = Modifier.height(22.dp))
-
-            Text(
-                text = appName,
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Text(
-                text = "Finansal verileriniz donanım kripto kilidi ile korunuyor. Devam etmek için parmak izi, yüz tanıma veya cihaz şifrenizle doğrulayın.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.widthIn(max = 320.dp),
-            )
-
-            if (!errorMessage.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(14.dp))
-                Text(
-                    text = errorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    textAlign = TextAlign.Center,
-                )
-            }
-
-            Spacer(modifier = Modifier.height(28.dp))
-
-            Button(
-                onClick = onAuthenticate,
-                enabled = cooldownSeconds <= 0,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 280.dp)
-                    .height(52.dp)
-                    .testTag("biometric_unlock_btn"),
-                shape = MaterialTheme.shapes.medium,
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Fingerprint,
-                    contentDescription = null,
-                    modifier = Modifier.size(22.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (cooldownSeconds > 0) "Bekleyin (${cooldownSeconds} sn)" else "Kilidi Aç",
-                    style = MaterialTheme.typography.labelLarge,
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun PaydayPickerDialog(
-    currentPayday: Int,
-    hasCustomOverride: Boolean,
-    onDismiss: () -> Unit,
-    onSave: (Int?) -> Unit,
-) {
-    var dayInputText by rememberSaveable {
-        mutableStateOf(currentPayday.coerceIn(1, 31).toString())
-    }
-    val parsedDay = dayInputText.toIntOrNull()?.takeIf { it in 1..31 }
-    val isInputError = dayInputText.isNotEmpty() && parsedDay == null
-    val popularDays = listOf(1, 5, 10, 15, 20, 25, 28, 30)
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Maaş Günü Ayarı") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = "Maaş gününüze kadar elde tutmanız gereken nakit tamponu bu güne göre hesaplanır.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    popularDays.forEach { day ->
-                        FilterChip(
-                            selected = parsedDay == day,
-                            onClick = { dayInputText = day.toString() },
-                            label = { Text("Ayın $day'i") },
-                            modifier = Modifier.testTag("payday_chip_$day"),
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = dayInputText,
-                    onValueChange = { raw ->
-                        dayInputText = raw.filter { it.isDigit() }.take(2)
-                    },
-                    label = { Text("Özel Gün (1 - 31)") },
-                    isError = isInputError,
-                    supportingText = if (isInputError) {
-                        { Text("1 ile 31 arasında bir gün girin") }
-                    } else null,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("payday_custom_input"),
-                )
-                if (hasCustomOverride) {
-                    TextButton(
-                        onClick = { onSave(null) },
-                        modifier = Modifier.testTag("payday_reset_auto_btn"),
-                    ) {
-                        Text("Gelir kaydındaki maaş gününü otomatik kullan")
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { parsedDay?.let(onSave) },
-                enabled = parsedDay != null,
-                modifier = Modifier.testTag("payday_dialog_save_btn"),
-            ) {
-                Text("Kaydet")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("İptal")
-            }
-        },
-    )
 }
 

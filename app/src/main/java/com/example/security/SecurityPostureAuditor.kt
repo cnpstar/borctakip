@@ -8,7 +8,12 @@ import android.content.Context
 import android.os.Build
 import android.os.Debug
 import android.os.PersistableBundle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 
 enum class PostureStatus {
     PASS,
@@ -185,6 +190,11 @@ object SecurityPostureAuditor {
 }
 
 object ClipboardHelper {
+
+    const val DEFAULT_SENSITIVE_CLEAR_MS: Long = 30_000L
+
+    private val pendingClearJob = AtomicReference<Job?>(null)
+
     fun copySensitiveText(
         context: Context,
         label: String,
@@ -200,6 +210,46 @@ object ClipboardHelper {
                 }
             }
             manager.setPrimaryClip(clip)
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Copies sensitive financial text (IBAN, vault secret, policy number) with Android 13+
+     * `EXTRA_IS_SENSITIVE` masking and schedules an automatic purge after [clearAfterMs].
+     * Only clears the clipboard if the active clipboard text still matches [text].
+     */
+    fun copySensitiveTextWithAutoClear(
+        context: Context,
+        scope: CoroutineScope,
+        label: String,
+        text: String,
+        clearAfterMs: Long = DEFAULT_SENSITIVE_CLEAR_MS,
+    ): Boolean {
+        val copied = copySensitiveText(context, label, text)
+        if (!copied) return false
+        val appContext = context.applicationContext
+        val newJob = scope.launch {
+            delay(clearAfterMs.coerceAtLeast(1_000L))
+            clearIfMatches(appContext, text)
+        }
+        pendingClearJob.getAndSet(newJob)?.cancel()
+        return true
+    }
+
+    fun clearIfMatches(context: Context, expectedText: String): Boolean {
+        return runCatching {
+            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                ?: return false
+            val currentClip = manager.primaryClip ?: return false
+            if (currentClip.itemCount == 0) return false
+            val currentText = currentClip.getItemAt(0)?.coerceToText(context)?.toString()
+            if (currentText != expectedText) return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                manager.clearPrimaryClip()
+            } else {
+                manager.setPrimaryClip(ClipData.newPlainText("", ""))
+            }
             true
         }.getOrDefault(false)
     }

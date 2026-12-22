@@ -4,8 +4,7 @@ import com.example.data.model.DebtCategory
 import com.example.data.model.DebtEntity
 import com.example.data.model.DebtWithInstallments
 import com.example.data.model.PlanType
-import kotlin.math.pow
-import kotlin.math.roundToLong
+import java.math.BigDecimal
 
 data class AmortizationRow(
     val periodNumber: Int,
@@ -17,8 +16,8 @@ data class AmortizationRow(
     val bsmvPart: Double,
     val remainingPrincipalAfter: Double,
 ) {
-    val totalTaxPart: Double get() = kkdfPart + bsmvPart
-    val totalInterestAndTax: Double get() = netInterestPart + totalTaxPart
+    val totalTaxPart: Double get() = MoneyMath.round2Double(MoneyMath.add(MoneyMath.bd(kkdfPart), MoneyMath.bd(bsmvPart)))
+    val totalInterestAndTax: Double get() = MoneyMath.round2Double(MoneyMath.add(MoneyMath.bd(netInterestPart), MoneyMath.bd(totalTaxPart)))
 }
 
 data class LoanCalculationSummary(
@@ -40,8 +39,8 @@ data class LoanCalculationSummary(
     val remainingTax: Double,
     val schedule: List<AmortizationRow>,
 ) {
-    val totalTaxAllTerms: Double get() = totalKkdfAllTerms + totalBsmvAllTerms
-    val totalCostAllTerms: Double get() = totalNetInterestAllTerms + totalTaxAllTerms
+    val totalTaxAllTerms: Double get() = MoneyMath.round2Double(MoneyMath.add(MoneyMath.bd(totalKkdfAllTerms), MoneyMath.bd(totalBsmvAllTerms)))
+    val totalCostAllTerms: Double get() = MoneyMath.round2Double(MoneyMath.add(MoneyMath.bd(totalNetInterestAllTerms), MoneyMath.bd(totalTaxAllTerms)))
     val remainingSchedule: List<AmortizationRow>
         get() = schedule.drop(priorPaidInstallments.coerceIn(0, schedule.size))
 }
@@ -57,7 +56,7 @@ data class RevolvingInterestPreview(
     val monthlyTotalCost: Double,
     val dailyTotalCost: Double,
 ) {
-    val monthlyTotalTax: Double get() = monthlyKkdf + monthlyBsmv
+    val monthlyTotalTax: Double get() = MoneyMath.round2Double(MoneyMath.add(MoneyMath.bd(monthlyKkdf), MoneyMath.bd(monthlyBsmv)))
 }
 
 data class DebtCostBreakdown(
@@ -74,8 +73,8 @@ data class DebtCostBreakdown(
     val priorPaidInstallments: Int,
     val installmentBreakdowns: Map<Long, AmortizationRow>,
 ) {
-    val totalTax: Double get() = kkdfTotal + bsmvTotal
-    val totalInterestAndTax: Double get() = netInterestTotal + totalTax
+    val totalTax: Double get() = MoneyMath.round2Double(MoneyMath.add(MoneyMath.bd(kkdfTotal), MoneyMath.bd(bsmvTotal)))
+    val totalInterestAndTax: Double get() = MoneyMath.round2Double(MoneyMath.add(MoneyMath.bd(netInterestTotal), MoneyMath.bd(totalTax)))
     val principalFraction: Float
         get() = if (grandTotal > 0.0) (principalTotal / grandTotal).toFloat().coerceIn(0f, 1f) else 1f
     val netInterestFraction: Float
@@ -88,8 +87,19 @@ object InterestCalculator {
     const val KKDF_RATE: Double = 0.15
     const val BSMV_RATE: Double = 0.15
 
+    private val KKDF_BD: BigDecimal = BigDecimal("0.15")
+    private val BSMV_BD: BigDecimal = BigDecimal("0.15")
+    private val TAX_MULT_BD: BigDecimal = BigDecimal("1.30")
+    private val ZERO_RATE_EPSILON: BigDecimal = BigDecimal("0.000000001")
+    private val SOLVER_TOLERANCE: BigDecimal = BigDecimal("0.01")
+    private val TWO_BD: BigDecimal = BigDecimal("2")
+    private val TEN_BD: BigDecimal = BigDecimal("10")
+
     fun taxMultiplier(includeKkdfBsmv: Boolean): Double =
-        if (includeKkdfBsmv) 1.0 + KKDF_RATE + BSMV_RATE else 1.0
+        taxMultiplierBd(includeKkdfBsmv).toDouble()
+
+    private fun taxMultiplierBd(includeKkdfBsmv: Boolean): BigDecimal =
+        if (includeKkdfBsmv) TAX_MULT_BD else MoneyMath.ONE
 
     fun defaultIncludeKkdfBsmv(category: DebtCategory): Boolean = when (category) {
         DebtCategory.LOAN,
@@ -104,8 +114,8 @@ object InterestCalculator {
         monthlyInterestRatePercent: Double,
         includeKkdfBsmv: Boolean,
     ): Double {
-        val clean = monthlyInterestRatePercent.coerceAtLeast(0.0)
-        return clean * taxMultiplier(includeKkdfBsmv)
+        val clean = MoneyMath.nonNegative(monthlyInterestRatePercent)
+        return MoneyMath.mul(clean, taxMultiplierBd(includeKkdfBsmv)).toDouble()
     }
 
     fun calculateForwardLoan(
@@ -115,39 +125,29 @@ object InterestCalculator {
         remainingTermMonths: Int = totalTermMonths,
         includeKkdfBsmv: Boolean = true,
     ): LoanCalculationSummary {
-        val safePrincipal = principalAmount.coerceAtLeast(0.0)
+        val safePrincipal = MoneyMath.nonNegative(principalAmount)
         val n = totalTermMonths.coerceIn(1, 360)
         val remN = remainingTermMonths.coerceIn(1, n)
         val priorPaid = (n - remN).coerceAtLeast(0)
-        val nominalPct = monthlyInterestRatePercent.coerceAtLeast(0.0)
-        val mult = taxMultiplier(includeKkdfBsmv)
-        val effPct = nominalPct * mult
-        val effRate = effPct / 100.0
+        val nominalPct = MoneyMath.nonNegative(monthlyInterestRatePercent)
+        val mult = taxMultiplierBd(includeKkdfBsmv)
+        val effPct = MoneyMath.mul(nominalPct, mult)
+        val effRate = MoneyMath.div(effPct, MoneyMath.HUNDRED)
+        val nominalRate = MoneyMath.div(nominalPct, MoneyMath.HUNDRED)
 
-        val rawMonthlyPayment = if (safePrincipal <= 0.0) {
-            0.0
-        } else if (effRate <= 1e-9) {
-            safePrincipal / n
-        } else {
-            val factor = (1.0 + effRate).pow(n.toDouble())
-            if (!factor.isFinite()) {
-                safePrincipal * effRate
-            } else {
-                safePrincipal * (effRate * factor) / (factor - 1.0)
-            }
-        }
-        val monthlyInstallment = round2(rawMonthlyPayment)
+        val rawMonthlyPayment = MoneyMath.annuityPayment(safePrincipal, effRate, n)
+        val monthlyInstallment = MoneyMath.round2(rawMonthlyPayment)
 
         val rows = mutableListOf<AmortizationRow>()
         var balance = safePrincipal
-        var sumNetInterest = 0.0
-        var sumKkdf = 0.0
-        var sumBsmv = 0.0
-        var sumPayment = 0.0
+        var sumNetInterest = MoneyMath.ZERO
+        var sumKkdf = MoneyMath.ZERO
+        var sumBsmv = MoneyMath.ZERO
+        var sumPayment = MoneyMath.ZERO
 
         for (period in 1..n) {
-            if (balance <= 0.005) {
-                balance = 0.0
+            if (balance <= MoneyMath.HALF_CENT) {
+                balance = MoneyMath.ZERO
                 rows.add(
                     AmortizationRow(
                         periodNumber = period,
@@ -158,71 +158,101 @@ object InterestCalculator {
                         kkdfPart = 0.0,
                         bsmvPart = 0.0,
                         remainingPrincipalAfter = 0.0,
-                    )
+                    ),
                 )
                 continue
             }
-            val netInterest = if (effRate <= 1e-9) 0.0 else round2(balance * (nominalPct / 100.0))
-            val kkdf = if (includeKkdfBsmv && netInterest > 0.0) round2(netInterest * KKDF_RATE) else 0.0
-            val bsmv = if (includeKkdfBsmv && netInterest > 0.0) round2(netInterest * BSMV_RATE) else 0.0
-            val interestAndTax = netInterest + kkdf + bsmv
+
+            val netInterest = if (effRate <= ZERO_RATE_EPSILON) {
+                MoneyMath.ZERO
+            } else {
+                MoneyMath.round2(MoneyMath.mul(balance, nominalRate))
+            }
+            val kkdf = if (includeKkdfBsmv && netInterest > MoneyMath.ZERO) {
+                MoneyMath.round2(MoneyMath.mul(netInterest, KKDF_BD))
+            } else {
+                MoneyMath.ZERO
+            }
+            val bsmv = if (includeKkdfBsmv && netInterest > MoneyMath.ZERO) {
+                MoneyMath.round2(MoneyMath.mul(netInterest, BSMV_BD))
+            } else {
+                MoneyMath.ZERO
+            }
+            val interestAndTax = MoneyMath.add(netInterest, MoneyMath.add(kkdf, bsmv))
 
             val isLast = period == n
             val principalPart = if (isLast) {
-                round2(balance)
+                MoneyMath.round2(balance)
             } else {
-                round2((monthlyInstallment - interestAndTax).coerceIn(0.0, balance))
+                MoneyMath.round2(
+                    MoneyMath.clamp(
+                        MoneyMath.sub(monthlyInstallment, interestAndTax),
+                        MoneyMath.ZERO,
+                        balance,
+                    ),
+                )
             }
             val actualPayment = if (isLast) {
-                round2(principalPart + interestAndTax)
+                MoneyMath.round2(MoneyMath.add(principalPart, interestAndTax))
             } else {
                 monthlyInstallment
             }
-            balance = round2((balance - principalPart).coerceAtLeast(0.0))
+            balance = MoneyMath.round2(MoneyMath.sub(balance, principalPart).max(MoneyMath.ZERO))
 
-            sumNetInterest += netInterest
-            sumKkdf += kkdf
-            sumBsmv += bsmv
-            sumPayment += actualPayment
+            sumNetInterest = MoneyMath.add(sumNetInterest, netInterest)
+            sumKkdf = MoneyMath.add(sumKkdf, kkdf)
+            sumBsmv = MoneyMath.add(sumBsmv, bsmv)
+            sumPayment = MoneyMath.add(sumPayment, actualPayment)
 
             rows.add(
                 AmortizationRow(
                     periodNumber = period,
                     totalPeriods = n,
-                    payment = actualPayment,
-                    principalPart = principalPart,
-                    netInterestPart = netInterest,
-                    kkdfPart = kkdf,
-                    bsmvPart = bsmv,
-                    remainingPrincipalAfter = balance,
-                )
+                    payment = actualPayment.toDouble(),
+                    principalPart = principalPart.toDouble(),
+                    netInterestPart = netInterest.toDouble(),
+                    kkdfPart = kkdf.toDouble(),
+                    bsmvPart = bsmv.toDouble(),
+                    remainingPrincipalAfter = balance.toDouble(),
+                ),
             )
         }
 
         val remRows = rows.drop(priorPaid)
+        var remPayment = MoneyMath.ZERO
+        var remPrincipal = MoneyMath.ZERO
+        var remNetInt = MoneyMath.ZERO
+        var remTax = MoneyMath.ZERO
+        for (row in remRows) {
+            remPayment = MoneyMath.add(remPayment, MoneyMath.bd(row.payment))
+            remPrincipal = MoneyMath.add(remPrincipal, MoneyMath.bd(row.principalPart))
+            remNetInt = MoneyMath.add(remNetInt, MoneyMath.bd(row.netInterestPart))
+            remTax = MoneyMath.add(remTax, MoneyMath.bd(row.totalTaxPart))
+        }
+
         return LoanCalculationSummary(
-            principalAmount = round2(safePrincipal),
-            monthlyInterestRatePercent = nominalPct,
+            principalAmount = MoneyMath.round2Double(safePrincipal),
+            monthlyInterestRatePercent = nominalPct.toDouble(),
             includeKkdfBsmv = includeKkdfBsmv,
-            effectiveMonthlyRatePercent = effPct,
+            effectiveMonthlyRatePercent = effPct.toDouble(),
             totalTermMonths = n,
             remainingTermMonths = remN,
             priorPaidInstallments = priorPaid,
-            monthlyInstallment = monthlyInstallment,
-            totalRepaymentAllTerms = round2(sumPayment),
-            totalNetInterestAllTerms = round2(sumNetInterest),
-            totalKkdfAllTerms = round2(sumKkdf),
-            totalBsmvAllTerms = round2(sumBsmv),
-            remainingRepayment = round2(remRows.sumOf { it.payment }),
-            remainingPrincipal = round2(remRows.sumOf { it.principalPart }),
-            remainingNetInterest = round2(remRows.sumOf { it.netInterestPart }),
-            remainingTax = round2(remRows.sumOf { it.totalTaxPart }),
+            monthlyInstallment = monthlyInstallment.toDouble(),
+            totalRepaymentAllTerms = MoneyMath.round2Double(sumPayment),
+            totalNetInterestAllTerms = MoneyMath.round2Double(sumNetInterest),
+            totalKkdfAllTerms = MoneyMath.round2Double(sumKkdf),
+            totalBsmvAllTerms = MoneyMath.round2Double(sumBsmv),
+            remainingRepayment = MoneyMath.round2Double(remPayment),
+            remainingPrincipal = MoneyMath.round2Double(remPrincipal),
+            remainingNetInterest = MoneyMath.round2Double(remNetInt),
+            remainingTax = MoneyMath.round2Double(remTax),
             schedule = rows,
         )
     }
 
     /**
-     * Inverse annuity solver:
+     * Inverse annuity solver using BigDecimal bisection:
      * Given principal P, total term n, and fixed monthly installment PMT,
      * solves for nominal monthly interest rate (%) accounting for optional KKDF+BSMV.
      */
@@ -235,36 +265,38 @@ object InterestCalculator {
         if (principalAmount <= 0.0 || monthlyInstallment <= 0.0 || totalTermMonths <= 0) {
             return null
         }
-        val totalRepaid = monthlyInstallment * totalTermMonths
-        if (totalRepaid <= principalAmount + 0.01) {
+        val principal = MoneyMath.bd(principalAmount)
+        val targetPmt = MoneyMath.bd(monthlyInstallment)
+        val totalRepaid = MoneyMath.mul(targetPmt, MoneyMath.bd(totalTermMonths))
+        if (totalRepaid <= MoneyMath.add(principal, SOLVER_TOLERANCE)) {
             return 0.0
         }
+        val taxMult = taxMultiplierBd(includeKkdfBsmv)
         if (totalTermMonths == 1) {
-            val effRate = (monthlyInstallment - principalAmount) / principalAmount
-            val nominalPct = (effRate / taxMultiplier(includeKkdfBsmv)) * 100.0
-            return round2(nominalPct.coerceAtLeast(0.0))
+            val effRate = MoneyMath.div(MoneyMath.sub(targetPmt, principal), principal)
+            val nominalPct = MoneyMath.mul(MoneyMath.div(effRate, taxMult), MoneyMath.HUNDRED)
+            return MoneyMath.round2Double(nominalPct.max(MoneyMath.ZERO))
         }
 
-        var low = 0.0
-        var high = 1.0 // 100% effective monthly rate upper bound
-        // Expand upper bound if needed for extreme rates
-        while (annuityPayment(principalAmount, high, totalTermMonths) < monthlyInstallment && high < 10.0) {
-            high *= 2.0
+        var low = MoneyMath.ZERO
+        var high = MoneyMath.ONE // 100% effective monthly rate upper bound
+        while (MoneyMath.annuityPayment(principal, high, totalTermMonths) < targetPmt && high < TEN_BD) {
+            high = MoneyMath.mul(high, TWO_BD)
         }
 
-        repeat(72) {
-            val mid = (low + high) / 2.0
-            val pmt = annuityPayment(principalAmount, mid, totalTermMonths)
-            if (pmt < monthlyInstallment) {
+        repeat(80) {
+            val mid = MoneyMath.div(MoneyMath.add(low, high), TWO_BD)
+            val pmt = MoneyMath.annuityPayment(principal, mid, totalTermMonths)
+            if (pmt < targetPmt) {
                 low = mid
             } else {
                 high = mid
             }
         }
 
-        val effRate = (low + high) / 2.0
-        val nominalPct = (effRate / taxMultiplier(includeKkdfBsmv)) * 100.0
-        return round2(nominalPct.coerceAtLeast(0.0))
+        val effRate = MoneyMath.div(MoneyMath.add(low, high), TWO_BD)
+        val nominalPct = MoneyMath.mul(MoneyMath.div(effRate, taxMult), MoneyMath.HUNDRED)
+        return MoneyMath.round2Double(nominalPct.max(MoneyMath.ZERO))
     }
 
     fun calculateRevolvingPreview(
@@ -272,23 +304,32 @@ object InterestCalculator {
         monthlyInterestRatePercent: Double,
         includeKkdfBsmv: Boolean = true,
     ): RevolvingInterestPreview {
-        val safeBal = balance.coerceAtLeast(0.0)
-        val nominalPct = monthlyInterestRatePercent.coerceAtLeast(0.0)
-        val effPct = effectiveMonthlyRatePercent(nominalPct, includeKkdfBsmv)
-        val netInt = round2(safeBal * (nominalPct / 100.0))
-        val kkdf = if (includeKkdfBsmv && netInt > 0.0) round2(netInt * KKDF_RATE) else 0.0
-        val bsmv = if (includeKkdfBsmv && netInt > 0.0) round2(netInt * BSMV_RATE) else 0.0
-        val total = round2(netInt + kkdf + bsmv)
+        val safeBal = MoneyMath.nonNegative(balance)
+        val nominalPct = MoneyMath.nonNegative(monthlyInterestRatePercent)
+        val effPct = MoneyMath.mul(nominalPct, taxMultiplierBd(includeKkdfBsmv))
+        val netInt = MoneyMath.round2(MoneyMath.mul(safeBal, MoneyMath.div(nominalPct, MoneyMath.HUNDRED)))
+        val kkdf = if (includeKkdfBsmv && netInt > MoneyMath.ZERO) {
+            MoneyMath.round2(MoneyMath.mul(netInt, KKDF_BD))
+        } else {
+            MoneyMath.ZERO
+        }
+        val bsmv = if (includeKkdfBsmv && netInt > MoneyMath.ZERO) {
+            MoneyMath.round2(MoneyMath.mul(netInt, BSMV_BD))
+        } else {
+            MoneyMath.ZERO
+        }
+        val total = MoneyMath.round2(MoneyMath.add(netInt, MoneyMath.add(kkdf, bsmv)))
+        val daily = MoneyMath.round2(MoneyMath.div(total, MoneyMath.THIRTY))
         return RevolvingInterestPreview(
-            balance = round2(safeBal),
-            monthlyInterestRatePercent = nominalPct,
+            balance = MoneyMath.round2Double(safeBal),
+            monthlyInterestRatePercent = nominalPct.toDouble(),
             includeKkdfBsmv = includeKkdfBsmv,
-            effectiveMonthlyRatePercent = effPct,
-            monthlyNetInterest = netInt,
-            monthlyKkdf = kkdf,
-            monthlyBsmv = bsmv,
-            monthlyTotalCost = total,
-            dailyTotalCost = round2(total / 30.0),
+            effectiveMonthlyRatePercent = effPct.toDouble(),
+            monthlyNetInterest = netInt.toDouble(),
+            monthlyKkdf = kkdf.toDouble(),
+            monthlyBsmv = bsmv.toDouble(),
+            monthlyTotalCost = total.toDouble(),
+            dailyTotalCost = daily.toDouble(),
         )
     }
 
@@ -330,40 +371,63 @@ object InterestCalculator {
                 totalPlanned > debt.principalAmount + 0.01
 
             if (isSingleInclusive) {
-                val taxMult = taxMultiplier(includeTax)
+                val taxMult = taxMultiplierBd(includeTax)
+                val totalPlannedBd = MoneyMath.bd(totalPlanned)
+                val debtPrincipalBd = MoneyMath.bd(debt.principalAmount)
                 val perInstallmentMap = sorted.associate { inst ->
-                    val ratio = if (totalPlanned > 0.0) inst.amount / totalPlanned else 1.0
-                    val principalPortion = round2((debt.principalAmount * ratio).coerceIn(0.0, inst.amount))
-                    val costTotal = round2((inst.amount - principalPortion).coerceAtLeast(0.0))
-                    val netInt = round2(costTotal / taxMult)
-                    val kkdf = if (includeTax && costTotal > 0.0) round2(netInt * KKDF_RATE) else 0.0
-                    val bsmv = if (includeTax && costTotal > 0.0) {
-                        round2((costTotal - netInt - kkdf).coerceAtLeast(0.0))
+                    val instAmt = MoneyMath.bd(inst.amount)
+                    val ratio = if (totalPlannedBd > MoneyMath.ZERO) {
+                        MoneyMath.div(instAmt, totalPlannedBd)
                     } else {
-                        0.0
+                        MoneyMath.ONE
+                    }
+                    val principalPortion = MoneyMath.round2(
+                        MoneyMath.clamp(MoneyMath.mul(debtPrincipalBd, ratio), MoneyMath.ZERO, instAmt),
+                    )
+                    val costTotal = MoneyMath.round2(MoneyMath.sub(instAmt, principalPortion).max(MoneyMath.ZERO))
+                    val netInt = MoneyMath.round2(MoneyMath.div(costTotal, taxMult))
+                    val kkdf = if (includeTax && costTotal > MoneyMath.ZERO) {
+                        MoneyMath.round2(MoneyMath.mul(netInt, KKDF_BD))
+                    } else {
+                        MoneyMath.ZERO
+                    }
+                    val bsmv = if (includeTax && costTotal > MoneyMath.ZERO) {
+                        MoneyMath.round2(MoneyMath.sub(MoneyMath.sub(costTotal, netInt), kkdf).max(MoneyMath.ZERO))
+                    } else {
+                        MoneyMath.ZERO
                     }
                     inst.id to AmortizationRow(
                         periodNumber = priorPaid + inst.installmentNumber,
                         totalPeriods = originalTerm,
-                        payment = round2(inst.amount),
-                        principalPart = principalPortion,
-                        netInterestPart = netInt,
-                        kkdfPart = kkdf,
-                        bsmvPart = bsmv,
+                        payment = MoneyMath.round2Double(instAmt),
+                        principalPart = principalPortion.toDouble(),
+                        netInterestPart = netInt.toDouble(),
+                        kkdfPart = kkdf.toDouble(),
+                        bsmvPart = bsmv.toDouble(),
                         remainingPrincipalAfter = 0.0,
                     )
                 }
-                val principalSum = round2(perInstallmentMap.values.sumOf { it.principalPart })
-                val netIntSum = round2(perInstallmentMap.values.sumOf { it.netInterestPart })
-                val kkdfSum = round2(perInstallmentMap.values.sumOf { it.kkdfPart })
-                val bsmvSum = round2(perInstallmentMap.values.sumOf { it.bsmvPart })
+                var principalSum = MoneyMath.ZERO
+                var netIntSum = MoneyMath.ZERO
+                var kkdfSum = MoneyMath.ZERO
+                var bsmvSum = MoneyMath.ZERO
+                for (row in perInstallmentMap.values) {
+                    principalSum = MoneyMath.add(principalSum, MoneyMath.bd(row.principalPart))
+                    netIntSum = MoneyMath.add(netIntSum, MoneyMath.bd(row.netInterestPart))
+                    kkdfSum = MoneyMath.add(kkdfSum, MoneyMath.bd(row.kkdfPart))
+                    bsmvSum = MoneyMath.add(bsmvSum, MoneyMath.bd(row.bsmvPart))
+                }
+                val grand = MoneyMath.add(
+                    MoneyMath.add(principalSum, netIntSum),
+                    MoneyMath.add(kkdfSum, bsmvSum),
+                )
                 return DebtCostBreakdown(
                     hasInterestData = true,
-                    principalTotal = principalSum,
-                    netInterestTotal = netIntSum,
-                    kkdfTotal = kkdfSum,
-                    bsmvTotal = bsmvSum,
-                    grandTotal = round2(principalSum + netIntSum + kkdfSum + bsmvSum),
+                    principalTotal = MoneyMath.round2Double(principalSum),
+                    netInterestTotal = MoneyMath.round2Double(netIntSum),
+                    kkdfTotal = MoneyMath.round2Double(kkdfSum),
+                    bsmvTotal = MoneyMath.round2Double(bsmvSum),
+                    grandTotal = MoneyMath.round2Double(grand),
                     monthlyInterestRatePercent = ratePct,
                     effectiveMonthlyRatePercent = effPct,
                     includeKkdfBsmv = includeTax,
@@ -382,17 +446,14 @@ object InterestCalculator {
             val preview = calculateRevolvingPreview(basePrincipal, ratePct, includeTax)
             val perInstallmentMap = sorted.associate { inst ->
                 val instPreview = calculateRevolvingPreview(inst.amount, ratePct, includeTax)
-                val netInt = instPreview.monthlyNetInterest
-                val kkdf = instPreview.monthlyKkdf
-                val bsmv = instPreview.monthlyBsmv
                 inst.id to AmortizationRow(
                     periodNumber = priorPaid + inst.installmentNumber,
                     totalPeriods = originalTerm,
-                    payment = round2(inst.amount + instPreview.monthlyTotalCost),
+                    payment = MoneyMath.round2Double(MoneyMath.add(MoneyMath.bd(inst.amount), MoneyMath.bd(instPreview.monthlyTotalCost))),
                     principalPart = round2(inst.amount),
-                    netInterestPart = netInt,
-                    kkdfPart = kkdf,
-                    bsmvPart = bsmv,
+                    netInterestPart = instPreview.monthlyNetInterest,
+                    kkdfPart = instPreview.monthlyKkdf,
+                    bsmvPart = instPreview.monthlyBsmv,
                     remainingPrincipalAfter = 0.0,
                 )
             }
@@ -402,7 +463,7 @@ object InterestCalculator {
                 netInterestTotal = preview.monthlyNetInterest,
                 kkdfTotal = preview.monthlyKkdf,
                 bsmvTotal = preview.monthlyBsmv,
-                grandTotal = round2(basePrincipal + preview.monthlyTotalCost),
+                grandTotal = MoneyMath.round2Double(MoneyMath.add(MoneyMath.bd(basePrincipal), MoneyMath.bd(preview.monthlyTotalCost))),
                 monthlyInterestRatePercent = ratePct,
                 effectiveMonthlyRatePercent = effPct,
                 includeKkdfBsmv = includeTax,
@@ -416,14 +477,9 @@ object InterestCalculator {
         val inferredPrincipal = if (debt.principalAmount > 0.0) {
             debt.principalAmount
         } else if (ratePct > 0.0001 && sorted.isNotEmpty()) {
-            val avgPmt = totalPlanned / sorted.size
-            val effRate = effPct / 100.0
-            val factor = (1.0 + effRate).pow(originalTerm.toDouble())
-            if (!factor.isFinite()) {
-                round2(avgPmt / effRate)
-            } else {
-                round2(avgPmt * (factor - 1.0) / (effRate * factor))
-            }
+            val avgPmt = MoneyMath.div(MoneyMath.bd(totalPlanned), MoneyMath.bd(sorted.size))
+            val effRate = MoneyMath.div(MoneyMath.bd(effPct), MoneyMath.HUNDRED)
+            MoneyMath.round2Double(MoneyMath.presentValueFromAnnuity(avgPmt, effRate, originalTerm))
         } else {
             totalPlanned
         }
@@ -452,9 +508,22 @@ object InterestCalculator {
 
         val displayPrincipal = if (priorPaid > 0) summary.remainingPrincipal else summary.principalAmount
         val displayNetInt = if (priorPaid > 0) summary.remainingNetInterest else summary.totalNetInterestAllTerms
-        val displayKkdf = if (priorPaid > 0) round2(remSchedule.sumOf { it.kkdfPart }) else summary.totalKkdfAllTerms
-        val displayBsmv = if (priorPaid > 0) round2(remSchedule.sumOf { it.bsmvPart }) else summary.totalBsmvAllTerms
-        val displayTotal = round2(displayPrincipal + displayNetInt + displayKkdf + displayBsmv)
+        val displayKkdf = if (priorPaid > 0) {
+            MoneyMath.round2Double(remSchedule.fold(MoneyMath.ZERO) { acc, r -> MoneyMath.add(acc, MoneyMath.bd(r.kkdfPart)) })
+        } else {
+            summary.totalKkdfAllTerms
+        }
+        val displayBsmv = if (priorPaid > 0) {
+            MoneyMath.round2Double(remSchedule.fold(MoneyMath.ZERO) { acc, r -> MoneyMath.add(acc, MoneyMath.bd(r.bsmvPart)) })
+        } else {
+            summary.totalBsmvAllTerms
+        }
+        val displayTotal = MoneyMath.round2Double(
+            MoneyMath.add(
+                MoneyMath.add(MoneyMath.bd(displayPrincipal), MoneyMath.bd(displayNetInt)),
+                MoneyMath.add(MoneyMath.bd(displayKkdf), MoneyMath.bd(displayBsmv)),
+            ),
+        )
 
         return DebtCostBreakdown(
             hasInterestData = true,
@@ -480,12 +549,5 @@ object InterestCalculator {
         return String.format(java.util.Locale.forLanguageTag("tr-TR"), "%%%.2f", clean)
     }
 
-    private fun annuityPayment(principal: Double, rate: Double, n: Int): Double {
-        if (rate <= 1e-10) return principal / n
-        val factor = (1.0 + rate).pow(n.toDouble())
-        if (!factor.isFinite()) return round2(principal * rate)
-        return principal * (rate * factor) / (factor - 1.0)
-    }
-
-    fun round2(value: Double): Double = (value * 100.0).roundToLong() / 100.0
+    fun round2(value: Double): Double = MoneyMath.round2Double(value)
 }

@@ -10,9 +10,9 @@ import com.example.data.model.StockSplitEvent
 import com.example.data.model.StockTransactionEntity
 import com.example.data.model.StockTransactionType
 import com.example.data.network.StockMarketService
+import java.math.BigDecimal
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
 
 data class AnnotatedStockTransaction(
     val transaction: StockTransactionEntity,
@@ -160,182 +160,168 @@ object StockPortfolioCalculator {
         val market = latestMeta?.market ?: quote?.market ?: StockMarket.BIST
         val currency = latestMeta?.currency ?: quote?.currency ?: StockCurrency.TRY
 
-        var currentShares = 0.0
-        var activeCostBasis = 0.0
-        var rawPurchasedShares = 0.0
-        var rawPurchasedCost = 0.0
-        var totalBonusSharesAdded = 0.0
-        var cumulativeSplitFactor = 1.0
-        var totalDividends = 0.0
-        var realizedPnL = 0.0
-        var lastExecutionPrice = 0.0
-        var totalInvestedCapital = 0.0
+        var currentShares = MoneyMath.ZERO
+        var activeCostBasis = MoneyMath.ZERO
+        var rawPurchasedShares = MoneyMath.ZERO
+        var rawPurchasedCost = MoneyMath.ZERO
+        var totalBonusSharesAdded = MoneyMath.ZERO
+        var cumulativeSplitFactor = MoneyMath.ONE
+        var totalDividends = MoneyMath.ZERO
+        var realizedPnL = MoneyMath.ZERO
+        var lastExecutionPrice = MoneyMath.ZERO
+        var totalInvestedCapital = MoneyMath.ZERO
+        val splitEps = BigDecimal("0.000000001")
 
         val annotated = mutableListOf<AnnotatedStockTransaction>()
 
         for (tx in sorted) {
             val beforeShares = currentShares
-            var rowRealizedPnL = 0.0
-            var rowBonusDelta = 0.0
-            var rowDividendNet = 0.0
+            var rowRealizedPnL = MoneyMath.ZERO
+            var rowBonusDelta = MoneyMath.ZERO
+            var rowDividendNet = MoneyMath.ZERO
 
             when (tx.type) {
                 StockTransactionType.BUY -> {
-                    val qty = tx.quantity.coerceAtLeast(0.0)
-                    val price = tx.unitPrice.coerceAtLeast(0.0)
-                    val fee = tx.commission.coerceAtLeast(0.0)
-                    if (qty > SHARE_EPSILON) {
-                        val tradeCost = (qty * price) + fee
-                        currentShares += qty
-                        activeCostBasis += tradeCost
-                        rawPurchasedShares += qty
-                        rawPurchasedCost += tradeCost
-                        totalInvestedCapital += tradeCost
-                        if (price > 0.0) lastExecutionPrice = price
+                    val qty = MoneyMath.nonNegative(tx.quantity)
+                    val price = MoneyMath.nonNegative(tx.unitPrice)
+                    val fee = MoneyMath.nonNegative(tx.commission)
+                    if (qty > MoneyMath.SHARE_EPSILON_BD) {
+                        val tradeCost = MoneyMath.add(MoneyMath.mul(qty, price), fee)
+                        currentShares = MoneyMath.add(currentShares, qty)
+                        activeCostBasis = MoneyMath.add(activeCostBasis, tradeCost)
+                        rawPurchasedShares = MoneyMath.add(rawPurchasedShares, qty)
+                        rawPurchasedCost = MoneyMath.add(rawPurchasedCost, tradeCost)
+                        totalInvestedCapital = MoneyMath.add(totalInvestedCapital, tradeCost)
+                        if (price > MoneyMath.ZERO) lastExecutionPrice = price
                     }
                 }
 
                 StockTransactionType.SELL -> {
-                    val requestedQty = tx.quantity.coerceAtLeast(0.0)
-                    val price = tx.unitPrice.coerceAtLeast(0.0)
-                    val fee = tx.commission.coerceAtLeast(0.0)
-                    if (requestedQty > SHARE_EPSILON && currentShares > SHARE_EPSILON) {
-                        val sellQty = min(requestedQty, currentShares)
-                        val avgCost = if (currentShares > SHARE_EPSILON) activeCostBasis / currentShares else 0.0
-                        val soldBasis = avgCost * sellQty
-                        val netProceeds = (sellQty * price) - fee
-                        rowRealizedPnL = netProceeds - soldBasis
-                        realizedPnL += rowRealizedPnL
-                        activeCostBasis = max(0.0, activeCostBasis - soldBasis)
-                        currentShares = max(0.0, currentShares - sellQty)
-                        if (currentShares <= SHARE_EPSILON) {
-                            currentShares = 0.0
-                            activeCostBasis = 0.0
+                    val requestedQty = MoneyMath.nonNegative(tx.quantity)
+                    val price = MoneyMath.nonNegative(tx.unitPrice)
+                    val fee = MoneyMath.nonNegative(tx.commission)
+                    if (requestedQty > MoneyMath.SHARE_EPSILON_BD && currentShares > MoneyMath.SHARE_EPSILON_BD) {
+                        val sellQty = requestedQty.min(currentShares)
+                        val avgCost = MoneyMath.safeDiv(activeCostBasis, currentShares, MoneyMath.SHARE_EPSILON_BD)
+                        val soldBasis = MoneyMath.mul(avgCost, sellQty)
+                        val netProceeds = MoneyMath.sub(MoneyMath.mul(sellQty, price), fee)
+                        rowRealizedPnL = MoneyMath.sub(netProceeds, soldBasis)
+                        realizedPnL = MoneyMath.add(realizedPnL, rowRealizedPnL)
+                        activeCostBasis = MoneyMath.sub(activeCostBasis, soldBasis).max(MoneyMath.ZERO)
+                        currentShares = MoneyMath.sub(currentShares, sellQty).max(MoneyMath.ZERO)
+                        if (currentShares <= MoneyMath.SHARE_EPSILON_BD) {
+                            currentShares = MoneyMath.ZERO
+                            activeCostBasis = MoneyMath.ZERO
                         }
-                        if (price > 0.0) lastExecutionPrice = price
+                        if (price > MoneyMath.ZERO) lastExecutionPrice = price
                     }
                 }
 
                 StockTransactionType.SPLIT_BONUS -> {
-                    val mult = tx.splitMultiplier
-                    if (mult > 0.0 && abs(mult - 1.0) > 1e-9 && currentShares > SHARE_EPSILON) {
-                        rowBonusDelta = currentShares * (mult - 1.0)
-                        currentShares *= mult
-                        totalBonusSharesAdded += rowBonusDelta
-                        cumulativeSplitFactor *= mult
+                    val mult = MoneyMath.bd(tx.splitMultiplier)
+                    if (mult > MoneyMath.ZERO && MoneyMath.sub(mult, MoneyMath.ONE).abs() > splitEps && currentShares > MoneyMath.SHARE_EPSILON_BD) {
+                        rowBonusDelta = MoneyMath.mul(currentShares, MoneyMath.sub(mult, MoneyMath.ONE))
+                        currentShares = MoneyMath.mul(currentShares, mult)
+                        totalBonusSharesAdded = MoneyMath.add(totalBonusSharesAdded, rowBonusDelta)
+                        cumulativeSplitFactor = MoneyMath.mul(cumulativeSplitFactor, mult)
                         // activeCostBasis remains unchanged -> split-adjusted avg cost naturally scales by 1/mult
                     }
                 }
 
                 StockTransactionType.DIVIDEND -> {
                     val netDiv = when {
-                        tx.dividendTotalNet > 0.0 -> tx.dividendTotalNet
-                        tx.dividendPerShare > 0.0 && currentShares > SHARE_EPSILON ->
-                            tx.dividendPerShare * currentShares
-                        else -> 0.0
+                        tx.dividendTotalNet > 0.0 -> MoneyMath.bd(tx.dividendTotalNet)
+                        tx.dividendPerShare > 0.0 && currentShares > MoneyMath.SHARE_EPSILON_BD ->
+                            MoneyMath.mul(MoneyMath.bd(tx.dividendPerShare), currentShares)
+                        else -> MoneyMath.ZERO
                     }
                     rowDividendNet = netDiv
-                    totalDividends += netDiv
+                    totalDividends = MoneyMath.add(totalDividends, netDiv)
                 }
             }
 
             annotated.add(
                 AnnotatedStockTransaction(
                     transaction = tx,
-                    sharesBefore = beforeShares,
-                    sharesAfter = currentShares,
-                    realizedPnLDelta = rowRealizedPnL,
-                    bonusSharesDelta = rowBonusDelta,
-                    computedDividendNet = rowDividendNet,
+                    sharesBefore = beforeShares.toDouble(),
+                    sharesAfter = currentShares.toDouble(),
+                    realizedPnLDelta = rowRealizedPnL.toDouble(),
+                    bonusSharesDelta = rowBonusDelta.toDouble(),
+                    computedDividendNet = rowDividendNet.toDouble(),
                 ),
             )
         }
 
-        val rawAvgCost = if (rawPurchasedShares > SHARE_EPSILON) {
-            rawPurchasedCost / rawPurchasedShares
+        val rawAvgCost = MoneyMath.safeDiv(rawPurchasedCost, rawPurchasedShares, MoneyMath.SHARE_EPSILON_BD)
+        val splitAdjustedAvgCost = MoneyMath.safeDiv(activeCostBasis, currentShares, MoneyMath.SHARE_EPSILON_BD)
+        val dividendAdjustedAvgCost = if (currentShares > MoneyMath.SHARE_EPSILON_BD) {
+            MoneyMath.div(MoneyMath.sub(activeCostBasis, totalDividends), currentShares).max(MoneyMath.ZERO)
         } else {
-            0.0
+            MoneyMath.ZERO
         }
-        val splitAdjustedAvgCost = if (currentShares > SHARE_EPSILON) {
-            activeCostBasis / currentShares
-        } else {
-            0.0
-        }
-        val dividendAdjustedAvgCost = if (currentShares > SHARE_EPSILON) {
-            max(0.0, (activeCostBasis - totalDividends) / currentShares)
-        } else {
-            0.0
-        }
-        val isZeroCostStock = currentShares > SHARE_EPSILON &&
-            activeCostBasis > 0.0 &&
+        val isZeroCostStock = currentShares > MoneyMath.SHARE_EPSILON_BD &&
+            activeCostBasis > MoneyMath.ZERO &&
             totalDividends >= activeCostBasis
 
-        val hasLiveQuote = quote != null && quote.regularMarketPrice > 0.0
+        val liveQuotePrice = quote?.regularMarketPrice?.takeIf { it > 0.0 }
+        val hasLiveQuote = liveQuotePrice != null
         val currentPrice = when {
-            hasLiveQuote -> quote!!.regularMarketPrice
-            splitAdjustedAvgCost > 0.0 -> splitAdjustedAvgCost
+            liveQuotePrice != null -> MoneyMath.bd(liveQuotePrice)
+            splitAdjustedAvgCost > MoneyMath.ZERO -> splitAdjustedAvgCost
             else -> lastExecutionPrice
         }
-        val marketValueNative = currentShares * currentPrice
-        val unrealizedPnLNative = if (currentShares > SHARE_EPSILON) {
-            marketValueNative - activeCostBasis
+        val marketValueNative = MoneyMath.mul(currentShares, currentPrice)
+        val unrealizedPnLNative = if (currentShares > MoneyMath.SHARE_EPSILON_BD) {
+            MoneyMath.sub(marketValueNative, activeCostBasis)
         } else {
-            0.0
+            MoneyMath.ZERO
         }
-        val unrealizedPnLPercent = if (activeCostBasis > 1e-6) {
-            (unrealizedPnLNative / activeCostBasis) * 100.0
-        } else {
-            0.0
-        }
-        val totalReturnNative = unrealizedPnLNative + realizedPnL + totalDividends
+        val unrealizedPnLPercent = MoneyMath.percent(unrealizedPnLNative, activeCostBasis)
+        val totalReturnNative = MoneyMath.add(unrealizedPnLNative, MoneyMath.add(realizedPnL, totalDividends))
         val returnDenominator = when {
-            totalInvestedCapital > 1e-6 -> totalInvestedCapital
-            activeCostBasis > 1e-6 -> activeCostBasis
-            else -> 0.0
+            totalInvestedCapital > MoneyMath.AMOUNT_EPSILON_BD -> totalInvestedCapital
+            activeCostBasis > MoneyMath.AMOUNT_EPSILON_BD -> activeCostBasis
+            else -> MoneyMath.ZERO
         }
-        val totalReturnPercent = if (returnDenominator > 1e-6) {
-            (totalReturnNative / returnDenominator) * 100.0
-        } else {
-            0.0
-        }
+        val totalReturnPercent = MoneyMath.percent(totalReturnNative, returnDenominator)
 
-        val fxRate = resolveFxRateToTry(currency, fxRates)
+        val fxRate = MoneyMath.bd(resolveFxRateToTry(currency, fxRates))
         return StockHoldingSummary(
             symbol = symbol.uppercase(),
             displayCode = displayCode,
             companyName = companyName,
             market = market,
             currency = currency,
-            currentShares = currentShares,
-            rawPurchasedShares = rawPurchasedShares,
-            totalBonusSharesAdded = totalBonusSharesAdded,
-            cumulativeSplitFactor = cumulativeSplitFactor,
-            activeCostBasis = activeCostBasis,
-            rawAvgCost = rawAvgCost,
-            splitAdjustedAvgCost = splitAdjustedAvgCost,
-            dividendAdjustedAvgCost = dividendAdjustedAvgCost,
+            currentShares = currentShares.toDouble(),
+            rawPurchasedShares = rawPurchasedShares.toDouble(),
+            totalBonusSharesAdded = totalBonusSharesAdded.toDouble(),
+            cumulativeSplitFactor = cumulativeSplitFactor.toDouble(),
+            activeCostBasis = activeCostBasis.toDouble(),
+            rawAvgCost = rawAvgCost.toDouble(),
+            splitAdjustedAvgCost = splitAdjustedAvgCost.toDouble(),
+            dividendAdjustedAvgCost = dividendAdjustedAvgCost.toDouble(),
             isZeroCostStock = isZeroCostStock,
-            totalDividends = totalDividends,
-            realizedPnL = realizedPnL,
-            currentPrice = currentPrice,
+            totalDividends = totalDividends.toDouble(),
+            realizedPnL = realizedPnL.toDouble(),
+            currentPrice = currentPrice.toDouble(),
             hasLiveQuote = hasLiveQuote,
             dailyChangePercent = quote?.changePercent ?: 0.0,
             lastUpdatedMillis = quote?.lastUpdatedMillis ?: 0L,
             isManualOverride = quote?.isManualOverride ?: false,
-            marketValueNative = marketValueNative,
-            unrealizedPnLNative = unrealizedPnLNative,
-            unrealizedPnLPercent = unrealizedPnLPercent,
-            totalReturnNative = totalReturnNative,
-            totalReturnPercent = totalReturnPercent,
-            fxRateToTry = fxRate,
-            marketValueTry = marketValueNative * fxRate,
-            costBasisTry = activeCostBasis * fxRate,
-            unrealizedPnLTry = unrealizedPnLNative * fxRate,
-            realizedPnLTry = realizedPnL * fxRate,
-            totalDividendsTry = totalDividends * fxRate,
-            totalReturnTry = totalReturnNative * fxRate,
+            marketValueNative = marketValueNative.toDouble(),
+            unrealizedPnLNative = unrealizedPnLNative.toDouble(),
+            unrealizedPnLPercent = unrealizedPnLPercent.toDouble(),
+            totalReturnNative = totalReturnNative.toDouble(),
+            totalReturnPercent = totalReturnPercent.toDouble(),
+            fxRateToTry = fxRate.toDouble(),
+            marketValueTry = MoneyMath.mul(marketValueNative, fxRate).toDouble(),
+            costBasisTry = MoneyMath.mul(activeCostBasis, fxRate).toDouble(),
+            unrealizedPnLTry = MoneyMath.mul(unrealizedPnLNative, fxRate).toDouble(),
+            realizedPnLTry = MoneyMath.mul(realizedPnL, fxRate).toDouble(),
+            totalDividendsTry = MoneyMath.mul(totalDividends, fxRate).toDouble(),
+            totalReturnTry = MoneyMath.mul(totalReturnNative, fxRate).toDouble(),
             transactions = annotated,
-            totalPurchasedCostBasis = totalInvestedCapital,
+            totalPurchasedCostBasis = totalInvestedCapital.toDouble(),
         )
     }
 
@@ -683,9 +669,9 @@ object StockPortfolioCalculator {
         sortedTxs: List<StockTransactionEntity>,
         upToEpochDay: Long,
     ): DayReplayState {
-        var shares = 0.0
-        var costBasis = 0.0
-        var lastPrice = 0.0
+        var shares = MoneyMath.ZERO
+        var costBasis = MoneyMath.ZERO
+        var lastPrice = MoneyMath.ZERO
         var currency = sortedTxs.lastOrNull()?.currency ?: StockCurrency.TRY
 
         for (tx in sortedTxs) {
@@ -693,42 +679,42 @@ object StockPortfolioCalculator {
             currency = tx.currency
             when (tx.type) {
                 StockTransactionType.BUY -> {
-                    val qty = tx.quantity.coerceAtLeast(0.0)
-                    val price = tx.unitPrice.coerceAtLeast(0.0)
-                    val fee = tx.commission.coerceAtLeast(0.0)
-                    if (qty > SHARE_EPSILON) {
-                        shares += qty
-                        costBasis += (qty * price) + fee
-                        if (price > 0.0) lastPrice = price
+                    val qty = MoneyMath.nonNegative(tx.quantity)
+                    val price = MoneyMath.nonNegative(tx.unitPrice)
+                    val fee = MoneyMath.nonNegative(tx.commission)
+                    if (qty > MoneyMath.SHARE_EPSILON_BD) {
+                        shares = MoneyMath.add(shares, qty)
+                        costBasis = MoneyMath.add(costBasis, MoneyMath.add(MoneyMath.mul(qty, price), fee))
+                        if (price > MoneyMath.ZERO) lastPrice = price
                     }
                 }
                 StockTransactionType.SELL -> {
-                    val requested = tx.quantity.coerceAtLeast(0.0)
-                    if (requested > SHARE_EPSILON && shares > SHARE_EPSILON) {
-                        val sellQty = min(requested, shares)
-                        val avgCost = costBasis / shares
-                        costBasis = max(0.0, costBasis - avgCost * sellQty)
-                        shares = max(0.0, shares - sellQty)
-                        if (shares <= SHARE_EPSILON) {
-                            shares = 0.0
-                            costBasis = 0.0
+                    val requested = MoneyMath.nonNegative(tx.quantity)
+                    if (requested > MoneyMath.SHARE_EPSILON_BD && shares > MoneyMath.SHARE_EPSILON_BD) {
+                        val sellQty = requested.min(shares)
+                        val avgCost = MoneyMath.div(costBasis, shares)
+                        costBasis = MoneyMath.sub(costBasis, MoneyMath.mul(avgCost, sellQty)).max(MoneyMath.ZERO)
+                        shares = MoneyMath.sub(shares, sellQty).max(MoneyMath.ZERO)
+                        if (shares <= MoneyMath.SHARE_EPSILON_BD) {
+                            shares = MoneyMath.ZERO
+                            costBasis = MoneyMath.ZERO
                         }
-                        if (tx.unitPrice > 0.0) lastPrice = tx.unitPrice
+                        if (tx.unitPrice > 0.0) lastPrice = MoneyMath.bd(tx.unitPrice)
                     }
                 }
                 StockTransactionType.SPLIT_BONUS -> {
-                    val mult = tx.splitMultiplier
-                    if (mult > 0.0 && shares > SHARE_EPSILON) {
-                        shares *= mult
+                    val mult = MoneyMath.bd(tx.splitMultiplier)
+                    if (mult > MoneyMath.ZERO && shares > MoneyMath.SHARE_EPSILON_BD) {
+                        shares = MoneyMath.mul(shares, mult)
                     }
                 }
                 StockTransactionType.DIVIDEND -> Unit
             }
         }
         return DayReplayState(
-            shares = shares,
-            costBasis = costBasis,
-            lastUnitPrice = lastPrice,
+            shares = shares.toDouble(),
+            costBasis = costBasis.toDouble(),
+            lastUnitPrice = lastPrice.toDouble(),
             currency = currency,
         )
     }

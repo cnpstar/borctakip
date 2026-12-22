@@ -209,7 +209,23 @@ object AppIconManager {
     }
 
     /**
+     * Resolves the currently enabled exported launcher `<activity-alias>` class name.
+     */
+    fun resolveActiveLauncherAlias(context: Context): String {
+        val pm = context.packageManager
+        val pkg = context.packageName
+        val defaultAlias = AppIconStyle.DEFAULT.aliasClassName ?: "com.example.LauncherDefault"
+        return ALL_BUILTIN_ALIASES.firstOrNull { alias ->
+            val state = runCatching { pm.getComponentEnabledSetting(ComponentName(pkg, alias)) }
+                .getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+            state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
+                (alias == defaultAlias && state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+        } ?: defaultAlias
+    }
+
+    /**
      * Pins a custom shortcut with the user's chosen gallery icon (or built-in style) and custom app name.
+     * Targets the active exported launcher alias so MainActivity remains safely non-exported.
      */
     fun pinCustomHomeShortcut(
         context: Context,
@@ -222,9 +238,10 @@ object AppIconManager {
         }
         val cleanName = appName.trim().ifBlank { "VadePlan" }.take(24)
         val bmp = renderIconBitmapForShortcut(context, style, customIconPath)
-        val launchIntent = Intent(context, MainActivity::class.java).apply {
-            action = Intent.ACTION_MAIN
+        val activeAlias = resolveActiveLauncherAlias(context)
+        val launchIntent = Intent(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_LAUNCHER)
+            component = ComponentName(context.packageName, activeAlias)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val shortcutId = "vadeplan_custom_${style.key}_${cleanName.hashCode()}"

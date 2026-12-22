@@ -78,13 +78,13 @@ object DebtRestructuringEngine {
             isAutoPay = request.isAutoPay,
             tags = TagUtils.serializeTags(request.tags),
             notes = request.notes.trim(),
-            renewalPolicyType = if (hasRenewal) request.renewalCategory!!.name else "",
+            renewalPolicyType = if (hasRenewal) request.renewalCategory?.name.orEmpty() else "",
             renewalDateEpochDay = if (hasRenewal) request.renewalDateEpochDay else null,
             renewalWarningDaysBefore = if (hasRenewal) {
                 if (request.renewalWarningDaysBefore > 0) {
                     request.renewalWarningDaysBefore
                 } else {
-                    request.renewalCategory!!.legalRenewalWindowDays
+                    request.renewalCategory?.legalRenewalWindowDays ?: 0
                 }
             } else {
                 0

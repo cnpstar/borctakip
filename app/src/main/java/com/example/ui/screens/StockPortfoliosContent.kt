@@ -548,9 +548,10 @@ private fun StockPortfolioHeaderCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (!portfolio?.description.isNullOrBlank()) {
+                        val desc = portfolio?.description?.takeIf { it.isNotBlank() }
+                        if (desc != null) {
                             Text(
-                                text = portfolio!!.description,
+                                text = desc,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
