@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -30,6 +31,7 @@ import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -39,13 +41,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.DateUtils
 import com.example.data.YearMonthKey
+import com.example.data.model.AnnualExpenseEntity
 import com.example.ui.DayDensityPoint
 import com.example.data.model.InstallmentWithDebt
 import com.example.ui.ScheduleStatusFilter
 import com.example.ui.VadePlanUiState
+import com.example.ui.components.StatusPill
 import com.example.ui.components.SwipeableInstallmentCard
 import com.example.ui.components.LocalMotionPrefs
 import com.example.ui.components.MonthNavigatorBar
@@ -71,6 +76,8 @@ fun ScheduleScreen(
     onEnterStatementAmount: (InstallmentWithDebt) -> Unit,
     onOpenDebtDetail: (Long) -> Unit,
     onSnoozeInstallment: (InstallmentWithDebt) -> Unit = {},
+    onEditPolicy: (AnnualExpenseEntity) -> Unit = {},
+    onOpenPolicies: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val vade = LocalVadeColors.current
@@ -81,6 +88,20 @@ fun ScheduleScreen(
 
     val groupedByDay = remember(uiState.scheduleItems) {
         uiState.scheduleItems.groupBy { it.installment.dueDateEpochDay }.toSortedMap()
+    }
+    val showPolicies = uiState.personalization.moduleVisibility.showAnnualExpenses
+    val monthPolicies = remember(showPolicies, uiState.annualExpenses, uiState.scheduleMonth) {
+        if (!showPolicies) emptyList()
+        else uiState.annualExpenses
+            .filter { DateUtils.yearMonthOf(it.nextDueDateEpochDay) == uiState.scheduleMonth }
+            .sortedBy { it.nextDueDateEpochDay }
+    }
+    val policyExpiryDays = remember(monthPolicies) {
+        monthPolicies.map { it.nextDueDateEpochDay }.toSet()
+    }
+    val visiblePolicies = remember(monthPolicies, uiState.scheduleSelectedDayEpoch) {
+        val sel = uiState.scheduleSelectedDayEpoch
+        if (sel == null) monthPolicies else monthPolicies.filter { it.nextDueDateEpochDay == sel }
     }
 
     LazyColumn(
@@ -115,6 +136,7 @@ fun ScheduleScreen(
                 PaymentDensityHeatmapCard(
                     yearMonth = targetMonth,
                     densities = uiState.scheduleDayDensities,
+                    policyExpiryDays = policyExpiryDays,
                     selectedDayEpoch = uiState.scheduleSelectedDayEpoch,
                     onToggleDay = onToggleSelectedDay,
                 )
@@ -200,6 +222,16 @@ fun ScheduleScreen(
                         alignEnd = true,
                     )
                 }
+            }
+        }
+
+        if (visiblePolicies.isNotEmpty()) {
+            item(key = "schedule_expiring_policies") {
+                ScheduleExpiringPoliciesCard(
+                    policies = visiblePolicies,
+                    onEditPolicy = onEditPolicy,
+                    onOpenPolicies = onOpenPolicies,
+                )
             }
         }
 
@@ -301,9 +333,138 @@ fun ScheduleScreen(
 }
 
 @Composable
+private fun ScheduleExpiringPoliciesCard(
+    policies: List<AnnualExpenseEntity>,
+    onEditPolicy: (AnnualExpenseEntity) -> Unit,
+    onOpenPolicies: () -> Unit,
+) {
+    val vade = LocalVadeColors.current
+    val today = DateUtils.todayEpochDay()
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("schedule_expiring_policies_card"),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f),
+                    shape = MaterialTheme.shapes.large,
+                )
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.VerifiedUser,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Bu Ay Biten Poliçeler (${policies.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                TextButton(
+                    onClick = onOpenPolicies,
+                    modifier = Modifier.testTag("schedule_open_policies_btn"),
+                ) {
+                    Text("Sigorta →")
+                }
+            }
+
+            policies.forEach { policy ->
+                val daysUntil = DateUtils.daysUntil(policy.nextDueDateEpochDay, today)
+                val isOverdue = daysUntil < 0
+                val inWindow = !isOverdue && policy.isInRenewalWindow(today)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .vadePressScale { onEditPolicy(policy) }
+                        .testTag("schedule_policy_row_${policy.id}"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = policy.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = buildString {
+                                    append(policy.category.shortTitleTr)
+                                    append(" · ")
+                                    append(DateUtils.formatDateShort(policy.nextDueDateEpochDay))
+                                    if (policy.companyName.isNotBlank()) {
+                                        append(" · ")
+                                        append(policy.companyName)
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(modifier = Modifier.size(8.dp))
+                        StatusPill(
+                            text = when {
+                                isOverdue -> "${-daysUntil}g geçti"
+                                daysUntil == 0L -> "Son gün"
+                                inWindow -> "${daysUntil}g · Açıldı"
+                                else -> maskedCurrency(policy.amount, showDecimals = false)
+                            },
+                            containerColor = when {
+                                isOverdue -> vade.overdueContainer
+                                inWindow -> vade.dueSoonContainer
+                                else -> MaterialTheme.colorScheme.tertiaryContainer
+                            },
+                            contentColor = when {
+                                isOverdue -> vade.overdue
+                                inWindow -> vade.dueSoon
+                                else -> MaterialTheme.colorScheme.onTertiaryContainer
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PaymentDensityHeatmapCard(
     yearMonth: YearMonthKey,
     densities: List<DayDensityPoint>,
+    policyExpiryDays: Set<Long>,
     selectedDayEpoch: Long?,
     onToggleDay: (Long?) -> Unit,
 ) {
@@ -408,6 +569,7 @@ private fun PaymentDensityHeatmapCard(
                             } else {
                                 val isSelected = selectedDayEpoch == dayPoint.epochDay
                                 val isToday = dayPoint.epochDay == today
+                                val hasPolicyExpiry = dayPoint.epochDay in policyExpiryDays
                                 val intensity = (dayPoint.totalAmount / maxDayAmount).toFloat().coerceIn(0f, 1f)
 
                                 val bgColor = when {
@@ -447,6 +609,11 @@ private fun PaymentDensityHeatmapCard(
                                                     color = MaterialTheme.colorScheme.primary,
                                                     shape = RoundedCornerShape(10.dp),
                                                 )
+                                                hasPolicyExpiry && dayPoint.count == 0 -> Modifier.border(
+                                                    width = 1.dp,
+                                                    color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                )
                                                 else -> Modifier
                                             }
                                         )
@@ -458,16 +625,28 @@ private fun PaymentDensityHeatmapCard(
                                         Text(
                                             text = "${dayPoint.dayOfMonth}",
                                             style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (dayPoint.count > 0 || isToday) FontWeight.Bold else FontWeight.Normal,
-                                            color = fgColor,
+                                            fontWeight = if (dayPoint.count > 0 || isToday || hasPolicyExpiry) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (hasPolicyExpiry && dayPoint.count == 0) MaterialTheme.colorScheme.tertiary else fgColor,
                                         )
-                                        if (dayPoint.count > 1) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(4.dp)
-                                                    .clip(CircleShape)
-                                                    .background(fgColor),
-                                            )
+                                        if (dayPoint.count > 1 || hasPolicyExpiry) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                if (dayPoint.count > 1) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(4.dp)
+                                                            .clip(CircleShape)
+                                                            .background(fgColor),
+                                                    )
+                                                }
+                                                if (hasPolicyExpiry) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(5.dp)
+                                                            .clip(CircleShape)
+                                                            .background(MaterialTheme.colorScheme.tertiary),
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -480,14 +659,16 @@ private fun PaymentDensityHeatmapCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(top = 2.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 HeatmapLegendChip(color = vade.paidContainer, label = "Ödendi")
                 HeatmapLegendChip(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), label = "Hafif")
                 HeatmapLegendChip(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f), label = "Yoğun")
                 HeatmapLegendChip(color = vade.overdue.copy(alpha = 0.7f), label = "Geciken")
+                HeatmapLegendChip(color = MaterialTheme.colorScheme.tertiary, label = "Poliçe")
             }
         }
     }

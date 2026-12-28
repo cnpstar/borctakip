@@ -90,6 +90,7 @@ fun SmartQuickAddSheet(
     val examples = remember {
         listOf(
             "Akbank kredi 60.000 12 taksit %3,49",
+            "Kasko 18.000 6 taksit",
             "Garanti kart 14.500 25inde",
             "Netflix 229 her ay",
             "Ahmet'e 2.500 borç",
@@ -104,18 +105,22 @@ fun SmartQuickAddSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = null,
         containerColor = MaterialTheme.colorScheme.background,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .imePadding()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            SheetDeliberateDragHandle(onRequestDismiss = onDismiss)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .navigationBarsPadding()
+                    .preventSheetScrollDismiss()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
             // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -303,6 +308,7 @@ fun SmartQuickAddSheet(
                     Text("Detaylı Form")
                 }
             }
+            }
         }
     }
 }
@@ -315,24 +321,29 @@ private fun SmartParsedPreviewCard(entry: SmartParsedEntry) {
         SmartEntryKind.DEBT -> "Borç"
         SmartEntryKind.INCOME -> "Gelir"
         SmartEntryKind.PERSONAL_LEDGER -> "Kişisel Cari"
+        SmartEntryKind.POLICY -> "Sigorta Poliçesi"
     }
     val kindBg = when (entry.kind) {
         SmartEntryKind.DEBT -> vade.overdueContainer
         SmartEntryKind.INCOME -> vade.paidContainer
         SmartEntryKind.PERSONAL_LEDGER -> MaterialTheme.colorScheme.secondaryContainer
+        SmartEntryKind.POLICY -> MaterialTheme.colorScheme.tertiaryContainer
     }
     val kindFg = when (entry.kind) {
         SmartEntryKind.DEBT -> vade.overdue
         SmartEntryKind.INCOME -> vade.paid
         SmartEntryKind.PERSONAL_LEDGER -> MaterialTheme.colorScheme.onSecondaryContainer
+        SmartEntryKind.POLICY -> MaterialTheme.colorScheme.onTertiaryContainer
     }
     val categoryLabel = when (entry.kind) {
         SmartEntryKind.DEBT -> entry.debtCategory.titleTr
         SmartEntryKind.INCOME -> entry.incomeCategory.titleTr
         SmartEntryKind.PERSONAL_LEDGER -> entry.ledgerDirection.titleTr
+        SmartEntryKind.POLICY -> entry.policyCategory.shortTitleTr
     }
     val planLabel = when {
         entry.kind == SmartEntryKind.INCOME -> entry.incomeFrequency.titleTr
+        entry.kind == SmartEntryKind.POLICY -> if (entry.installmentCount > 1) "${entry.installmentCount} Taksit" else "Peşin"
         entry.kind == SmartEntryKind.DEBT && entry.planType == PlanType.INSTALLMENT -> "${entry.installmentCount} Taksit"
         entry.kind == SmartEntryKind.DEBT && entry.planType == PlanType.MONTHLY_RECURRING -> "Aylık Döngü"
         entry.kind == SmartEntryKind.DEBT -> "Tek Ödeme"
@@ -412,15 +423,25 @@ private fun SmartParsedPreviewCard(entry: SmartParsedEntry) {
                 )
             }
             if (entry.kind == SmartEntryKind.DEBT && entry.monthlyInterestRate > 0.0) {
-                val taxSuffix = if (entry.includeKkdfBsmv) " + KKDF/BSMV" else ""
                 StatusPill(
-                    text = "${InterestCalculator.formatPercent(entry.monthlyInterestRate)}/ay$taxSuffix",
+                    text = "${InterestCalculator.formatPercent(entry.monthlyInterestRate)}/ay",
+                    containerColor = vade.dueSoonContainer,
+                    contentColor = vade.dueSoon,
+                )
+            }
+            if (entry.kind == SmartEntryKind.POLICY) {
+                StatusPill(
+                    text = "Uyarı: ${entry.policyCategory.legalRenewalWindowDays}g önce",
                     containerColor = vade.dueSoonContainer,
                     contentColor = vade.dueSoon,
                 )
             }
             StatusPill(
-                text = "Vade: ${DateUtils.formatDateShort(entry.dueDateEpochDay)}",
+                text = if (entry.kind == SmartEntryKind.POLICY) {
+                    "Bitiş: ${DateUtils.formatDateShort(entry.dueDateEpochDay)}"
+                } else {
+                    "Vade: ${DateUtils.formatDateShort(entry.dueDateEpochDay)}"
+                },
                 containerColor = MaterialTheme.colorScheme.surfaceVariant,
                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             )

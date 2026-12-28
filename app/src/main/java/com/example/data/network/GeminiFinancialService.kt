@@ -494,7 +494,7 @@ class GeminiFinancialService(
                     "ÜSLUP (Sıkı Tasarruf Koçu): Disiplinli, dürüst ve net ol; yüksek faizli borç, gecikme veya zayıf nakit yastığı konusunda yumuşatmadan doğrudan uyar ve somut kemer sıkma hedefi koy."
             }
             val systemPrompt = buildString {
-                appendLine("Sen Türkiye finansal koşullarına (TL, KKDF %15 + BSMV %15 vergili kredi/KMH faizleri, enflasyon, gram altın/gümüş/döviz varlıkları, Kasko/Trafik/DASK yenileme dönemleri) hakim, samimi ama net konuşan bir kişisel finans danışmanısın.")
+                appendLine("Sen Türkiye finansal koşullarına (TL, kredi/KMH faizleri, enflasyon, gram altın/gümüş/döviz varlıkları, Kasko/Trafik/DASK yenileme dönemleri) hakim, samimi ama net konuşan bir kişisel finans danışmanısın.")
                 appendLine(toneInstruction)
                 appendLine("Yalnızca verilen gerçek finansal özete, kullanıcının varlıklarına ve kişisel tercihlerine dayan; uydurma borç veya tutar üretme. Tüm tutarları TL (₺) olarak net yaz.")
                 if (hasUserProfile) {
@@ -520,7 +520,7 @@ class GeminiFinancialService(
                 AiAdviceFocus.OVERALL ->
                     "Odak: Genel finansal sağlık, en maliyetli borç önceliği, varlık-borç dengesi, aylık nakit dengesi ve yaklaşan yıllık giderler."
                 AiAdviceFocus.DEBT_PAYOFF ->
-                    "Odak: Borç kapatma stratejisi. Efektif aylık faizi (KKDF+BSMV dahil) en yüksek borçları, KMH/nakit avans maliyetlerini ve erken kapatma sıralamasını özellikle analiz et."
+                    "Odak: Borç kapatma stratejisi. Aylık faiz oranı en yüksek borçları, KMH/nakit avans maliyetlerini ve erken kapatma sıralamasını özellikle analiz et."
                 AiAdviceFocus.CASHFLOW_RENEWALS ->
                     "Odak: Aylık nakit akışı, maaş gününe kadar kalan nakit tamponu, yaklaşan Kasko/Trafik/DASK/muayene yenilemeleri ve düzenli birikim/altın-gümüş portföy dengesi."
             }

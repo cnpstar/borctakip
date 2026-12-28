@@ -2,6 +2,7 @@ package com.example.ui.sheets
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,24 +40,145 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.example.ui.components.LocalMotionPrefs
 import com.example.ui.components.vadeTapScale
 import com.example.ui.theme.AmountTitleStyle
 import com.example.ui.theme.LocalVadeColors
+
+/**
+ * Prevents accidental vertical scroll/fling overscroll inside modal bottom sheets from
+ * dragging the sheet down and triggering the dismiss / unsaved-changes dialog.
+ *
+ * IMPORTANT: Always place this modifier BEFORE `.verticalScroll(...)` or on the
+ * scrollable container itself so it intercepts residual scroll events before the
+ * outer ModalBottomSheet AnchoredDraggable receives them.
+ */
+@Composable
+fun Modifier.preventSheetScrollDismiss(): Modifier {
+    val connection = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset = if (available.y != 0f) Offset(0f, available.y) else Offset.Zero
+
+            override suspend fun onPostFling(
+                consumed: Velocity,
+                available: Velocity,
+            ): Velocity = Velocity(0f, available.y)
+        }
+    }
+    return this.nestedScroll(connection)
+}
+
+/**
+ * Consumes direct vertical drag gestures on non-scrollable chrome (e.g., bottom save bars)
+ * so accidental thumb drags cannot yank the sheet downward.
+ */
+fun Modifier.blockSheetDragGesture(): Modifier =
+    this.pointerInput(Unit) {
+        detectVerticalDragGestures { change, _ ->
+            change.consume()
+        }
+    }
+
+/**
+ * Deliberate replacement for Material 3 ModalBottomSheet's hair-trigger drag handle.
+ * Requires dragging downward by at least [dismissThresholdDp] (default 140.dp) to close,
+ * giving subtle visual resistance as the user pulls down.
+ */
+@Composable
+fun SheetDeliberateDragHandle(
+    onRequestDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissThresholdDp: Dp = 140.dp,
+) {
+    val currentOnDismiss by rememberUpdatedState(onRequestDismiss)
+    val density = LocalDensity.current
+    val thresholdPx = with(density) { dismissThresholdDp.toPx() }
+    val haptic = LocalHapticFeedback.current
+    val motionPrefs = LocalMotionPrefs.current
+    var dragDistancePx by remember { mutableFloatStateOf(0f) }
+    val dragProgress = (dragDistancePx / thresholdPx).coerceIn(0f, 1f)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(28.dp)
+            .pointerInput(thresholdPx) {
+                var triggered = false
+                detectVerticalDragGestures(
+                    onDragStart = {
+                        dragDistancePx = 0f
+                        triggered = false
+                    },
+                    onDragCancel = {
+                        dragDistancePx = 0f
+                        triggered = false
+                    },
+                    onDragEnd = {
+                        dragDistancePx = 0f
+                        triggered = false
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        if (!triggered) {
+                            dragDistancePx = (dragDistancePx + dragAmount).coerceAtLeast(0f)
+                            if (dragDistancePx >= thresholdPx) {
+                                triggered = true
+                                dragDistancePx = 0f
+                                if (motionPrefs.hapticsEnabled) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                currentOnDismiss()
+                            }
+                        }
+                    },
+                )
+            }
+            .testTag("sheet_deliberate_drag_handle"),
+        contentAlignment = Alignment.Center,
+    ) {
+        val barWidth = 36.dp + (20.dp * dragProgress)
+        val barColor = if (dragProgress > 0.1f) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f + (0.45f * dragProgress))
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.36f)
+        }
+        Box(
+            modifier = Modifier
+                .width(barWidth)
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(barColor),
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -374,6 +496,7 @@ fun SheetBottomSaveBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .blockSheetDragGesture()
             .background(MaterialTheme.colorScheme.surface)
             .navigationBarsPadding()
             .imePadding(),

@@ -189,12 +189,9 @@ class VadePlanHardeningTest {
 
     @Test
     fun interestCalculator_kkdfDefaultsAndRevolvingBreakdownConsistency() {
-        assertTrue(InterestCalculator.defaultIncludeKkdfBsmv(DebtCategory.LOAN))
-        assertTrue(InterestCalculator.defaultIncludeKkdfBsmv(DebtCategory.OVERDRAFT))
-        assertTrue(InterestCalculator.defaultIncludeKkdfBsmv(DebtCategory.CASH_ADVANCE))
-        assertTrue(InterestCalculator.defaultIncludeKkdfBsmv(DebtCategory.CREDIT_CARD))
-        assertFalse(InterestCalculator.defaultIncludeKkdfBsmv(DebtCategory.SUBSCRIPTION_BILL))
-        assertFalse(InterestCalculator.defaultIncludeKkdfBsmv(DebtCategory.OTHER))
+        DebtCategory.entries.forEach { cat ->
+            assertFalse(InterestCalculator.defaultIncludeKkdfBsmv(cat))
+        }
 
         val due = DateUtils.todayEpochDay() + 10L
         val cardDebt = DebtEntity(
@@ -208,7 +205,7 @@ class VadePlanHardeningTest {
             maturityDateEpochDay = due,
             principalAmount = 10_000.0,
             monthlyInterestRate = 4.0,
-            includeKkdfBsmv = true,
+            includeKkdfBsmv = false,
         )
         val inst = InstallmentEntity(
             id = 100L,
@@ -223,13 +220,15 @@ class VadePlanHardeningTest {
             DebtWithInstallments(cardDebt, listOf(inst))
         )
         val row = breakdown.installmentBreakdowns[100L]!!
-        // Top summary and row use identical revolving assumption
+        // Top summary and row use identical pure-interest revolving assumption (no KKDF/BSMV)
         assertEquals(breakdown.principalTotal, row.principalPart, 0.01)
         assertEquals(breakdown.netInterestTotal, row.netInterestPart, 0.01)
-        assertEquals(breakdown.kkdfTotal, row.kkdfPart, 0.01)
-        assertEquals(breakdown.bsmvTotal, row.bsmvPart, 0.01)
+        assertEquals(0.0, breakdown.kkdfTotal, 0.001)
+        assertEquals(0.0, breakdown.bsmvTotal, 0.001)
+        assertEquals(0.0, row.kkdfPart, 0.001)
+        assertEquals(0.0, row.bsmvPart, 0.001)
         assertEquals(breakdown.grandTotal, row.payment, 0.01)
-        assertEquals(10_520.0, row.payment, 0.01)
+        assertEquals(10_400.0, row.payment, 0.01)
     }
 
     @Test

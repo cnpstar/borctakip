@@ -105,7 +105,9 @@ class CustomInstallmentScheduleTest {
         assertEquals(84_000.0, breakdown.principalTotal, 0.01)
         assertEquals(92_245.68, breakdown.grandTotal, 0.01)
         assertEquals(8_245.68, breakdown.totalInterestAndTax, 0.01)
-        assertEquals(3.00, breakdown.monthlyInterestRatePercent, 0.03)
+        assertEquals(3.90, breakdown.monthlyInterestRatePercent, 0.05)
+        assertEquals(0.0, breakdown.kkdfTotal, 0.001)
+        assertEquals(0.0, breakdown.bsmvTotal, 0.001)
 
         val row1 = breakdown.installmentBreakdowns[11L]!!
         val row3 = breakdown.installmentBreakdowns[13L]!!

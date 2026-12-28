@@ -23,7 +23,6 @@ import com.example.data.model.ExtendedPreferences
 import com.example.data.model.FontScaleOption
 import com.example.data.model.HomeWidgetConfig
 import com.example.data.model.HomeWidgetId
-import com.example.data.model.KkdfDefaultMode
 import com.example.data.model.ModuleVisibility
 import com.example.data.model.NotificationChannelPrefs
 import com.example.data.model.PersonalizationPreferences
@@ -153,7 +152,6 @@ class ReminderPreferences(
         val DTI_CRITICAL_PERCENT = intPreferencesKey("pref_dti_critical_pct")
         val DEFAULT_SIM_STRATEGY = stringPreferencesKey("pref_default_sim_strategy")
         val DEFAULT_DEBT_CATEGORY = stringPreferencesKey("pref_default_debt_category")
-        val KKDF_DEFAULT_MODE = stringPreferencesKey("pref_kkdf_default_mode")
         val CUSTOM_TAGS_JSON = stringPreferencesKey("pref_custom_tags_json")
         val FAVORITE_INSTITUTIONS_JSON = stringPreferencesKey("pref_favorite_institutions_json")
 
@@ -272,9 +270,6 @@ class ReminderPreferences(
             defaultSimulatorStrategy = strategy,
             defaultDebtCategory = DebtCategory.fromNameSafe(
                 prefs[Keys.DEFAULT_DEBT_CATEGORY] ?: DebtCategory.LOAN.name,
-            ),
-            kkdfDefaultMode = KkdfDefaultMode.fromNameSafe(
-                prefs[Keys.KKDF_DEFAULT_MODE] ?: KkdfDefaultMode.AUTO_BY_CATEGORY.name,
             ),
             customTags = customTags,
             favoriteInstitutions = favoriteInstitutions,
@@ -454,10 +449,6 @@ class ReminderPreferences(
         context.vadePlanDataStore.edit { prefs -> prefs[Keys.DEFAULT_DEBT_CATEGORY] = category.name }
     }
 
-    suspend fun setKkdfDefaultMode(mode: KkdfDefaultMode) {
-        context.vadePlanDataStore.edit { prefs -> prefs[Keys.KKDF_DEFAULT_MODE] = mode.name }
-    }
-
     suspend fun setCustomTags(tags: List<CustomTagItem>) {
         val json = PersonalizationPreferences.serializeCustomTags(tags).toString()
         context.vadePlanDataStore.edit { prefs -> prefs[Keys.CUSTOM_TAGS_JSON] = json }
@@ -601,7 +592,6 @@ class ReminderPreferences(
             prefs[Keys.DTI_CRITICAL_PERCENT] = c
             prefs[Keys.DEFAULT_SIM_STRATEGY] = p.defaultSimulatorStrategy.name
             prefs[Keys.DEFAULT_DEBT_CATEGORY] = p.defaultDebtCategory.name
-            prefs[Keys.KKDF_DEFAULT_MODE] = p.kkdfDefaultMode.name
             prefs[Keys.CUSTOM_TAGS_JSON] = PersonalizationPreferences.serializeCustomTags(p.customTags).toString()
             prefs[Keys.FAVORITE_INSTITUTIONS_JSON] = instArr.toString()
 

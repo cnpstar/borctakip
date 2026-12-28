@@ -57,7 +57,6 @@ import com.example.data.model.IncomeCategory
 import com.example.data.model.IncomeEntity
 import com.example.data.model.IncomeFrequency
 import com.example.data.model.InstallmentWithDebt
-import com.example.data.model.KkdfDefaultMode
 import com.example.data.model.LedgerCurrency
 import com.example.data.model.LedgerDirection
 import com.example.data.model.ModuleVisibility
@@ -226,6 +225,8 @@ data class VadePlanUiState(
     val ledgerReceivableTotalTry: Double = 0.0,
     val ledgerPayableTotalTry: Double = 0.0,
     val annualExpenses: List<AnnualExpenseEntity> = emptyList(),
+    val filteredAnnualExpenses: List<AnnualExpenseEntity> = emptyList(),
+    val selectedPolicyCategoryFilter: AnnualExpenseCategory? = null,
     val activeRenewalAlerts: List<RenewalAlertItem> = emptyList(),
     val annualYearlyTotal: Double = 0.0,
     val annualMonthlyReserveTotal: Double = 0.0,
@@ -340,6 +341,7 @@ class VadePlanViewModel(
     private val categoryFilter = MutableStateFlow<DebtCategory?>(null)
     private val incomeCategoryFilter = MutableStateFlow<IncomeCategory?>(null)
     private val assetGroupFilter = MutableStateFlow<SavingsAssetGroup?>(null)
+    private val policyCategoryFilter = MutableStateFlow<AnnualExpenseCategory?>(null)
     private val ledgerFilter = MutableStateFlow(LedgerFilter.ALL)
     private val searchQuery = MutableStateFlow("")
     private val selectedTag = MutableStateFlow<String?>(null)
@@ -423,13 +425,15 @@ class VadePlanViewModel(
     private val lightFilterSliceFlow = combine(
         financeFiltersFlow,
         assetGroupFilter,
+        policyCategoryFilter,
         scheduleFilter,
         scheduleSelectedDayEpoch,
-    ) { fin, assetGrp, sFilter, sDay ->
+    ) { fin, assetGrp, polCat, sFilter, sDay ->
         LightFilterSlice(
             categoryFilter = fin.first,
             incomeCategoryFilter = fin.second,
             assetGroupFilter = assetGrp,
+            policyCategoryFilter = polCat,
             ledgerFilter = fin.third,
             searchQuery = fin.fourth,
             selectedTag = fin.fifth,
@@ -615,6 +619,10 @@ class VadePlanViewModel(
         assetGroupFilter.value = group
     }
 
+    fun selectPolicyCategoryFilter(category: AnnualExpenseCategory?) {
+        policyCategoryFilter.value = category
+    }
+
     fun selectLedgerFilter(filter: LedgerFilter) {
         ledgerFilter.value = filter
     }
@@ -728,7 +736,7 @@ class VadePlanViewModel(
         renewalWarningDaysBefore: Int = 0,
         principalAmount: Double = 0.0,
         monthlyInterestRate: Double = 0.0,
-        includeKkdfBsmv: Boolean = InterestCalculator.defaultIncludeKkdfBsmv(category),
+        includeKkdfBsmv: Boolean = false,
         originalTermMonths: Int = 0,
         priorPaidInstallments: Int = 0,
         creditCardStatementMode: CreditCardStatementMode = CreditCardStatementMode.PENDING_STATEMENT,
@@ -755,7 +763,7 @@ class VadePlanViewModel(
                 renewalWarningDaysBefore = renewalWarningDaysBefore,
                 principalAmount = principalAmount,
                 monthlyInterestRate = monthlyInterestRate,
-                includeKkdfBsmv = includeKkdfBsmv,
+                includeKkdfBsmv = false,
                 originalTermMonths = originalTermMonths,
                 priorPaidInstallments = priorPaidInstallments,
                 creditCardStatementMode = creditCardStatementMode,
@@ -832,7 +840,7 @@ class VadePlanViewModel(
                 debtId = debtId,
                 principalAmount = principalAmount,
                 monthlyInterestRate = monthlyInterestRate,
-                includeKkdfBsmv = includeKkdfBsmv,
+                includeKkdfBsmv = false,
                 originalTermMonths = originalTermMonths,
                 priorPaidInstallments = priorPaidInstallments,
             )
@@ -1310,7 +1318,7 @@ class VadePlanViewModel(
                         notes = "Hızlı Yaz ile eklendi",
                         principalAmount = if (entry.monthlyInterestRate > 0.0) entry.amount else 0.0,
                         monthlyInterestRate = entry.monthlyInterestRate,
-                        includeKkdfBsmv = entry.includeKkdfBsmv,
+                        includeKkdfBsmv = false,
                         originalTermMonths = if (entry.planType == PlanType.INSTALLMENT) entry.installmentCount.coerceAtLeast(1) else 0,
                         priorPaidInstallments = 0,
                         creditCardStatementMode = CreditCardStatementMode.CURRENT_KNOWN,
@@ -1349,6 +1357,24 @@ class VadePlanViewModel(
                         notes = "Hızlı Yaz ile eklendi",
                     )
                     onComplete("\"$person\" kaydı eklendi!")
+                }
+                SmartEntryKind.POLICY -> {
+                    val policyTitle = entry.title.trim().ifBlank { entry.policyCategory.titleTr }
+                    repository.addAnnualExpense(
+                        title = policyTitle,
+                        category = entry.policyCategory,
+                        recurrence = entry.policyCategory.defaultRecurrence,
+                        amount = entry.amount,
+                        nextDueDateEpochDay = entry.dueDateEpochDay,
+                        warningDaysBefore = entry.policyCategory.legalRenewalWindowDays,
+                        tags = listOf(entry.policyCategory.defaultTag),
+                        notes = "Hızlı Yaz ile eklendi",
+                        installmentCount = entry.installmentCount.coerceIn(1, 24),
+                        companyName = entry.institution.trim(),
+                    )
+                    val settings = repository.getReminderSettingsOnce()
+                    ReminderScheduler.scheduleDailyCheck(appContext, settings)
+                    onComplete("\"$policyTitle\" poliçesi eklendi!")
                 }
             }
         }
@@ -1640,7 +1666,7 @@ class VadePlanViewModel(
         }
     }
 
-    // Annual / Periodic Sinking Fund Expenses Actions
+    // Annual / Periodic Sinking Fund & Insurance Policy Actions
     fun addAnnualExpense(
         title: String,
         category: AnnualExpenseCategory,
@@ -1650,9 +1676,14 @@ class VadePlanViewModel(
         warningDaysBefore: Int,
         tags: List<String>,
         notes: String,
+        installmentCount: Int = 1,
+        companyName: String = "",
+        syncInstallmentsToDebts: Boolean = false,
+        firstInstallmentDueDateEpochDay: Long = DateUtils.todayEpochDay() + 30L,
         onComplete: () -> Unit = {},
     ) {
         viewModelScope.launch {
+            val safeInstallments = installmentCount.coerceIn(1, 24)
             repository.addAnnualExpense(
                 title = title,
                 category = category,
@@ -1662,7 +1693,29 @@ class VadePlanViewModel(
                 warningDaysBefore = warningDaysBefore,
                 tags = tags,
                 notes = notes,
+                installmentCount = safeInstallments,
+                companyName = companyName,
             )
+            if (syncInstallmentsToDebts && safeInstallments > 1 && amount > 0.0) {
+                repository.createDebtWithSchedule(
+                    title = "${title.trim()} (Poliçe Taksit)",
+                    institution = companyName.trim().ifBlank { category.shortTitleTr },
+                    category = DebtCategory.OTHER,
+                    planType = PlanType.INSTALLMENT,
+                    amountValue = amount,
+                    amountInputMode = AmountInputMode.TOTAL_DEBT,
+                    installmentCount = safeInstallments,
+                    firstDueDateEpochDay = firstInstallmentDueDateEpochDay,
+                    reminderDaysBefore = uiState.value.reminderSettings.defaultDaysBefore,
+                    isAutoPay = false,
+                    tags = tags,
+                    notes = "Sigorta poliçesi taksit planı",
+                    includeKkdfBsmv = false,
+                )
+            }
+            val settings = repository.getReminderSettingsOnce()
+            ReminderScheduler.scheduleDailyCheck(appContext, settings)
+            VadePlanWidgetProvider.requestUpdate(appContext)
             onComplete()
         }
     }
@@ -1677,6 +1730,8 @@ class VadePlanViewModel(
         warningDaysBefore: Int,
         tags: List<String>,
         notes: String,
+        installmentCount: Int = existing.safeInstallmentCount,
+        companyName: String = existing.companyName,
         onComplete: () -> Unit = {},
     ) {
         viewModelScope.launch {
@@ -1690,8 +1745,42 @@ class VadePlanViewModel(
                 warningDaysBefore = warningDaysBefore,
                 tags = tags,
                 notes = notes,
+                installmentCount = installmentCount,
+                companyName = companyName,
             )
+            val settings = repository.getReminderSettingsOnce()
+            ReminderScheduler.scheduleDailyCheck(appContext, settings)
             onComplete()
+        }
+    }
+
+    fun renewAnnualExpense(
+        existing: AnnualExpenseEntity,
+        newDueDateEpochDay: Long,
+        newAmount: Double,
+        newInstallmentCount: Int,
+        newCompanyName: String,
+        onRenewed: (AnnualExpenseEntity) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            val previous = repository.renewAnnualExpense(
+                existing = existing,
+                newDueDateEpochDay = newDueDateEpochDay,
+                newAmount = newAmount,
+                newInstallmentCount = newInstallmentCount,
+                newCompanyName = newCompanyName,
+            )
+            val settings = repository.getReminderSettingsOnce()
+            ReminderScheduler.scheduleDailyCheck(appContext, settings)
+            onRenewed(previous)
+        }
+    }
+
+    fun restoreAnnualExpenseSnapshot(previous: AnnualExpenseEntity) {
+        viewModelScope.launch {
+            repository.restoreAnnualExpenseSnapshot(previous)
+            val settings = repository.getReminderSettingsOnce()
+            ReminderScheduler.scheduleDailyCheck(appContext, settings)
         }
     }
 
@@ -1865,10 +1954,6 @@ class VadePlanViewModel(
 
     fun setDefaultDebtCategory(category: DebtCategory) {
         viewModelScope.launch { repository.setDefaultDebtCategory(category) }
-    }
-
-    fun setKkdfDefaultMode(mode: KkdfDefaultMode) {
-        viewModelScope.launch { repository.setKkdfDefaultMode(mode) }
     }
 
     fun addCustomTag(name: String, color: CustomTagColor) {

@@ -6,7 +6,7 @@ import java.math.RoundingMode
 
 /**
  * High-precision decimal arithmetic core for financial calculations (loan amortization,
- * KKDF/BSMV tax breakdowns, stock split/cost-basis replay, and currency conversions).
+ * interest breakdowns, stock split/cost-basis replay, and currency conversions).
  *
  * Uses [MathContext.DECIMAL128] (34 significant digits) with [RoundingMode.HALF_UP]
  * to eliminate cumulative binary floating-point drift across 360-month schedules and

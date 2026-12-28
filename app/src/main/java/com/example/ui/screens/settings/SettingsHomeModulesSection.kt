@@ -232,8 +232,8 @@ fun SettingsHomeModulesSection(
                     onCheckedChange = { callbacks.onUpdateModuleVisibility(modules.copy(showPersonalLedger = it)) },
                 )
                 ModuleToggleRow(
-                    title = "Yıllık Giderler & Poliçeler",
-                    subtitle = "Hedefler sekmesindeki trafik, kasko, DASK ve yedek bölümü",
+                    title = "Sigorta & Poliçeler",
+                    subtitle = "Finans sekmesinde DASK, Kasko, Trafik, Yangın poliçeleri ve kanuni yenileme uyarıları",
                     checked = modules.showAnnualExpenses,
                     testTag = "module_toggle_annual",
                     onCheckedChange = { callbacks.onUpdateModuleVisibility(modules.copy(showAnnualExpenses = it)) },

@@ -375,7 +375,7 @@ fun CustomScheduleEditorSection(
                 if (costDiff > 0.01) {
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = "Anapara Farkı (Faiz+Vergi)",
+                            text = "Anapara Farkı (Faiz)",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -521,6 +521,7 @@ fun BulkEditInstallmentsSheet(
     ModalBottomSheet(
         onDismissRequest = requestClose,
         sheetState = sheetState,
+        dragHandle = null,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
         BackHandler(enabled = hasUnsavedChanges) {
@@ -530,8 +531,10 @@ fun BulkEditInstallmentsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .preventSheetScrollDismiss()
                 .testTag("bulk_edit_installments_sheet"),
         ) {
+            SheetDeliberateDragHandle(onRequestDismiss = requestClose)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

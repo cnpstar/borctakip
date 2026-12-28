@@ -117,7 +117,7 @@ object BackupManager {
                 put("renewalWarningDaysBefore", d.renewalWarningDaysBefore)
                 put("principalAmount", d.principalAmount)
                 put("monthlyInterestRate", d.monthlyInterestRate)
-                put("includeKkdfBsmv", d.includeKkdfBsmv)
+                put("includeKkdfBsmv", false)
                 put("originalTermMonths", d.originalTermMonths)
                 put("priorPaidInstallments", d.priorPaidInstallments)
                 put("createdAtMillis", d.createdAtMillis)
@@ -227,6 +227,8 @@ object BackupManager {
                     put("tags", exp.tags)
                     put("notes", exp.notes)
                     put("createdAtMillis", exp.createdAtMillis)
+                    put("installmentCount", exp.safeInstallmentCount)
+                    put("companyName", exp.companyName)
                 }
             )
         }
@@ -364,10 +366,7 @@ object BackupManager {
                 renewalWarningDaysBefore = obj.optInt("renewalWarningDaysBefore", 0),
                 principalAmount = requireFiniteNonNegative(obj.optDouble("principalAmount", 0.0), "debt.principalAmount"),
                 monthlyInterestRate = requireFiniteNonNegative(obj.optDouble("monthlyInterestRate", 0.0), "debt.monthlyInterestRate"),
-                includeKkdfBsmv = obj.optBoolean(
-                    "includeKkdfBsmv",
-                    InterestCalculator.defaultIncludeKkdfBsmv(parsedCategory),
-                ),
+                includeKkdfBsmv = false,
                 originalTermMonths = obj.optInt("originalTermMonths", 0),
                 priorPaidInstallments = obj.optInt("priorPaidInstallments", 0),
                 createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),
@@ -510,6 +509,8 @@ object BackupManager {
                     tags = obj.optString("tags", ""),
                     notes = obj.optString("notes", ""),
                     createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),
+                    installmentCount = obj.optInt("installmentCount", 1).coerceIn(1, 24),
+                    companyName = obj.optString("companyName", ""),
                 )
             )
         }
@@ -718,12 +719,12 @@ object BackupManager {
                 listOf(
                     "Yillik_Gider",
                     csvEscape(exp.title),
-                    "-",
+                    if (exp.companyName.isBlank()) "-" else csvEscape(exp.companyName),
                     csvEscape(exp.category.titleTr),
                     formatCsvDecimal(exp.amount),
                     "TRY",
                     DateUtils.formatDateShort(exp.nextDueDateEpochDay),
-                    exp.recurrence.titleTr,
+                    "${exp.recurrence.titleTr} (${exp.paymentPlanSummaryTr})",
                     csvEscape(exp.tags),
                 ).joinToString(";")
             )

@@ -26,6 +26,7 @@
     <string name="action_add_goal">Hedef Ekle</string>
     <string name="action_add_stock">Hisse Ekle</string>
     <string name="action_add_person">Kişi Ekle</string>
+    <string name="action_add_policy">Poliçe Ekle</string>
     <string name="action_save">Kaydet</string>
     <string name="action_cancel">İptal</string>
     <string name="action_delete">Sil</string>

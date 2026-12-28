@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -59,7 +60,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.DateUtils
 import com.example.data.TagCostSummary
+import com.example.data.model.AnnualExpenseCategory
+import com.example.data.model.AnnualExpenseEntity
 import com.example.data.model.DebtCategory
 import com.example.data.model.IncomeCategory
 import com.example.data.model.IncomeEntity
@@ -69,6 +73,7 @@ import com.example.data.model.SavingsAssetEntity
 import com.example.data.model.SavingsAssetGroup
 import com.example.data.model.SavingsAssetType
 import com.example.data.model.StockPortfolioEntity
+import com.example.data.model.VaultItemEntity
 import com.example.ui.LedgerFilter
 import com.example.ui.VadePlanUiState
 import com.example.ui.components.ArchivedDebtCard
@@ -94,6 +99,7 @@ enum class FinanceSegment(val labelTr: String) {
     DEBTS("Borçlar"),
     INCOMES("Gelirler"),
     ASSETS("Varlıklar"),
+    POLICIES("Sigorta"),
     PEOPLE("Kişiler"),
 }
 
@@ -130,6 +136,13 @@ fun DebtsScreen(
     onAddStockTransaction: () -> Unit = {},
     onOpenStockDetail: (symbol: String, portfolioId: Long?) -> Unit = { _, _ -> },
     onRefreshStockQuotes: (forceFullHistory: Boolean) -> Unit = {},
+    onSelectPolicyCategory: (AnnualExpenseCategory?) -> Unit = {},
+    onAddPolicy: (AnnualExpenseCategory) -> Unit = {},
+    onEditPolicy: (AnnualExpenseEntity) -> Unit = {},
+    onRenewPolicy: (AnnualExpenseEntity) -> Unit = {},
+    onCopyVaultItem: (VaultItemEntity) -> Unit = {},
+    onLinkVaultToPolicy: (AnnualExpenseEntity) -> Unit = {},
+    onOpenNotificationSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val filteredActiveRemaining = if (uiState.selectedCategoryFilter == null) {
@@ -164,12 +177,15 @@ fun DebtsScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             val showStocks = uiState.personalization.moduleVisibility.showStockPortfolios
+            val todayEpoch = DateUtils.todayEpochDay()
             FinanceSegmentSwitcherCard(
                 activeSegment = activeSegment,
                 moduleVisibility = uiState.personalization.moduleVisibility,
                 debtsCount = uiState.activeDebts.size,
                 incomesCount = uiState.incomes.size,
                 assetsCount = uiState.savingsAssets.size + if (showStocks) uiState.allStocksSummary.openHoldingCount else 0,
+                policiesCount = uiState.annualExpenses.size,
+                urgentPoliciesCount = uiState.annualExpenses.count { it.isInRenewalWindow(todayEpoch) },
                 peopleCount = uiState.personalLedger.count { !it.isSettled },
                 onSelectSegment = onSelectSegment,
             )
@@ -187,6 +203,7 @@ fun DebtsScreen(
                             } else {
                                 "Altın, gümüş, mücevher veya konum ara..."
                             }
+                            FinanceSegment.POLICIES -> "Poliçe, sigorta şirketi veya #etiket ara..."
                             FinanceSegment.PEOPLE -> "Kişi adı veya not ara..."
                         },
                         maxLines = 1,
@@ -294,6 +311,19 @@ fun DebtsScreen(
                                 onEditAsset = onEditSavingsAsset,
                             )
                         }
+                    }
+
+                    FinanceSegment.POLICIES -> {
+                        policiesSectionItems(
+                            uiState = uiState,
+                            onSelectCategory = onSelectPolicyCategory,
+                            onAddPolicy = onAddPolicy,
+                            onEditPolicy = onEditPolicy,
+                            onRenewPolicy = onRenewPolicy,
+                            onCopyVaultItem = onCopyVaultItem,
+                            onLinkVaultToPolicy = onLinkVaultToPolicy,
+                            onOpenNotificationSettings = onOpenNotificationSettings,
+                        )
                     }
 
                     FinanceSegment.PEOPLE -> {
@@ -644,6 +674,8 @@ private fun FinanceSegmentSwitcherCard(
     debtsCount: Int,
     incomesCount: Int,
     assetsCount: Int,
+    policiesCount: Int,
+    urgentPoliciesCount: Int,
     peopleCount: Int,
     onSelectSegment: (FinanceSegment) -> Unit,
 ) {
@@ -652,6 +684,7 @@ private fun FinanceSegmentSwitcherCard(
         FinanceSegment.entries.filter { seg ->
             when (seg) {
                 FinanceSegment.ASSETS -> moduleVisibility.showSavingsAssets
+                FinanceSegment.POLICIES -> moduleVisibility.showAnnualExpenses
                 FinanceSegment.PEOPLE -> moduleVisibility.showPersonalLedger
                 else -> true
             }
@@ -672,8 +705,8 @@ private fun FinanceSegmentSwitcherCard(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
                     shape = RoundedCornerShape(22.dp),
                 )
-                .padding(5.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             visibleSegments.forEach { segment ->
                 val isSelected = activeSegment == segment
@@ -681,24 +714,29 @@ private fun FinanceSegmentSwitcherCard(
                     FinanceSegment.DEBTS -> debtsCount
                     FinanceSegment.INCOMES -> incomesCount
                     FinanceSegment.ASSETS -> assetsCount
+                    FinanceSegment.POLICIES -> policiesCount
                     FinanceSegment.PEOPLE -> peopleCount
                 }
+                val isUrgentPolicy = segment == FinanceSegment.POLICIES && urgentPoliciesCount > 0
                 val icon: ImageVector = when (segment) {
                     FinanceSegment.DEBTS -> Icons.Filled.AccountBalanceWallet
                     FinanceSegment.INCOMES -> Icons.Filled.TrendingUp
                     FinanceSegment.ASSETS -> Icons.Filled.Diamond
+                    FinanceSegment.POLICIES -> Icons.Filled.VerifiedUser
                     FinanceSegment.PEOPLE -> Icons.Filled.People
                 }
                 val accentColor: Color = when (segment) {
                     FinanceSegment.DEBTS -> MaterialTheme.colorScheme.primary
                     FinanceSegment.INCOMES -> vade.paid
                     FinanceSegment.ASSETS -> vade.dueSoon
+                    FinanceSegment.POLICIES -> MaterialTheme.colorScheme.tertiary
                     FinanceSegment.PEOPLE -> vade.catCreditCard
                 }
                 val activeContentColor: Color = when (segment) {
                     FinanceSegment.DEBTS -> MaterialTheme.colorScheme.onPrimary
                     FinanceSegment.INCOMES -> MaterialTheme.colorScheme.onSecondary
                     FinanceSegment.ASSETS -> MaterialTheme.colorScheme.onTertiary
+                    FinanceSegment.POLICIES -> MaterialTheme.colorScheme.onTertiary
                     FinanceSegment.PEOPLE -> Color.White
                 }
 
@@ -722,24 +760,25 @@ private fun FinanceSegmentSwitcherCard(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 66.dp)
-                        .clip(RoundedCornerShape(17.dp))
+                        .heightIn(min = 64.dp)
+                        .clip(RoundedCornerShape(16.dp))
                         .background(bgColor)
                         .border(
                             width = if (isSelected) 1.5.dp else 1.dp,
                             color = borderColor,
-                            shape = RoundedCornerShape(17.dp),
+                            shape = RoundedCornerShape(16.dp),
                         )
                         .semantics { this.selected = isSelected }
                         .vadePressScale(pressedScale = 0.94f) { onSelectSegment(segment) }
-                        .padding(horizontal = 4.dp, vertical = 8.dp)
+                        .padding(horizontal = 2.dp, vertical = 7.dp)
                         .testTag("segment_${segment.name.lowercase(Locale.US)}"),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                 ) {
-                    Box(contentAlignment = Alignment.TopEnd) {
+                    Box(modifier = Modifier.size(width = 40.dp, height = 30.dp)) {
                         Box(
                             modifier = Modifier
+                                .align(Alignment.Center)
                                 .size(30.dp)
                                 .clip(CircleShape)
                                 .background(
@@ -755,41 +794,43 @@ private fun FinanceSegmentSwitcherCard(
                                 imageVector = icon,
                                 contentDescription = segment.labelTr,
                                 tint = iconTint,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(17.dp),
                             )
+                        }
+                        if (count > 0) {
+                            Surface(
+                                modifier = Modifier.align(Alignment.TopEnd),
+                                shape = CircleShape,
+                                color = when {
+                                    isUrgentPolicy -> vade.dueSoon
+                                    isSelected -> activeContentColor.copy(alpha = 0.25f)
+                                    else -> accentColor.copy(alpha = 0.18f)
+                                },
+                            ) {
+                                Text(
+                                    text = if (count > 99) "99+" else count.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = when {
+                                        isUrgentPolicy -> Color.White
+                                        isSelected -> activeContentColor
+                                        else -> accentColor
+                                    },
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.dp),
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Text(
-                            text = segment.labelTr,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                            color = labelColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Surface(
-                            shape = CircleShape,
-                            color = if (isSelected) {
-                                activeContentColor.copy(alpha = 0.22f)
-                            } else {
-                                accentColor.copy(alpha = 0.15f)
-                            },
-                        ) {
-                            Text(
-                                text = count.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isSelected) activeContentColor else accentColor,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                maxLines = 1,
-                            )
-                        }
-                    }
+                    Text(
+                        text = segment.labelTr,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                        color = labelColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

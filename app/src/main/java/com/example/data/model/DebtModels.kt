@@ -131,7 +131,7 @@ data class DebtEntity(
     val renewalWarningDaysBefore: Int = 0,
     val principalAmount: Double = 0.0,
     val monthlyInterestRate: Double = 0.0,
-    val includeKkdfBsmv: Boolean = true,
+    val includeKkdfBsmv: Boolean = false,
     val originalTermMonths: Int = 0,
     val priorPaidInstallments: Int = 0,
     val createdAtMillis: Long = System.currentTimeMillis(),
@@ -152,7 +152,7 @@ data class DebtEntity(
         get() = monthlyInterestRate > 0.0001
 
     val effectiveMonthlyInterestRate: Double
-        get() = if (includeKkdfBsmv) monthlyInterestRate * 1.30 else monthlyInterestRate
+        get() = monthlyInterestRate
 
     val effectivePriorPaidCount: Int
         get() = if (planType == PlanType.INSTALLMENT) priorPaidInstallments.coerceAtLeast(0) else 0

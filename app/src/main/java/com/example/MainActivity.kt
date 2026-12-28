@@ -134,6 +134,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.BackupPayload
 import com.example.data.DateUtils
 import com.example.data.StockPortfolioCalculator
+import com.example.data.model.AnnualExpenseCategory
 import com.example.data.model.AppIconStyle
 import com.example.data.model.AppThemeMode
 import com.example.data.model.BiometricRelockTimeout
@@ -186,6 +187,7 @@ import com.example.ui.screens.FinanceSegment
 import com.example.ui.screens.GoalsSimulatorScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.OnboardingOverlay
+import com.example.ui.screens.RenewPolicyDialog
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.ScheduleScreen
 import com.example.ui.screens.StockDetailScreen
@@ -359,7 +361,9 @@ fun VadePlanApp(
     var editingLedgerId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     var showAddAnnualSheet by rememberSaveable { mutableStateOf(false) }
+    var addAnnualInitialCategory by rememberSaveable { mutableStateOf(AnnualExpenseCategory.TRAFFIC_INSURANCE) }
     var editingAnnualExpenseId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var renewingPolicyId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     var showAddGoalSheet by rememberSaveable { mutableStateOf(false) }
     var editingGoalId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -492,6 +496,7 @@ fun VadePlanApp(
                 val parsed = FinanceSegment.entries.firstOrNull { it.name == raw } ?: FinanceSegment.DEBTS
                 return when (parsed) {
                     FinanceSegment.ASSETS -> if (modules.showSavingsAssets) FinanceSegment.ASSETS else FinanceSegment.DEBTS
+                    FinanceSegment.POLICIES -> if (modules.showAnnualExpenses) FinanceSegment.POLICIES else FinanceSegment.DEBTS
                     FinanceSegment.PEOPLE -> if (modules.showPersonalLedger) FinanceSegment.PEOPLE else FinanceSegment.DEBTS
                     else -> parsed
                 }
@@ -537,6 +542,7 @@ fun VadePlanApp(
     val modules = uiState.personalization.moduleVisibility
     LaunchedEffect(
         modules.showSavingsAssets,
+        modules.showAnnualExpenses,
         modules.showPersonalLedger,
         modules.showVault,
         modules.showStockPortfolios,
@@ -545,6 +551,8 @@ fun VadePlanApp(
         assetsSubTab,
     ) {
         if (financeSegment == FinanceSegment.ASSETS && !modules.showSavingsAssets) {
+            financeSegment = FinanceSegment.DEBTS
+        } else if (financeSegment == FinanceSegment.POLICIES && !modules.showAnnualExpenses) {
             financeSegment = FinanceSegment.DEBTS
         } else if (financeSegment == FinanceSegment.PEOPLE && !modules.showPersonalLedger) {
             financeSegment = FinanceSegment.DEBTS
@@ -891,6 +899,9 @@ fun VadePlanApp(
         val editingAnnualExpense = remember(editingAnnualExpenseId, uiState.annualExpenses) {
             editingAnnualExpenseId?.let { id -> uiState.annualExpenses.firstOrNull { it.id == id } }
         }
+        val renewingPolicy = remember(renewingPolicyId, uiState.annualExpenses) {
+            renewingPolicyId?.let { id -> uiState.annualExpenses.firstOrNull { it.id == id } }
+        }
         val editingGoal = remember(editingGoalId, uiState.savingsGoals) {
             editingGoalId?.let { id -> uiState.savingsGoals.firstOrNull { it.id == id } }
         }
@@ -1197,7 +1208,6 @@ fun VadePlanApp(
                     onUpdateDtiThresholds = viewModel::setDtiThresholds,
                     onSelectDefaultSimulatorStrategy = viewModel::setDefaultSimulatorStrategy,
                     onSelectDefaultDebtCategory = viewModel::setDefaultDebtCategory,
-                    onSelectKkdfDefaultMode = viewModel::setKkdfDefaultMode,
                     onAddCustomTag = viewModel::addCustomTag,
                     onDeleteCustomTag = viewModel::deleteCustomTag,
                     onAddFavoriteInstitution = viewModel::addFavoriteInstitution,
@@ -1710,11 +1720,13 @@ fun VadePlanApp(
                                 val isIncomeMode = currentTab == VadeTab.DEBTS && financeSegment == FinanceSegment.INCOMES
                                 val isAssetMode = currentTab == VadeTab.DEBTS && financeSegment == FinanceSegment.ASSETS
                                 val isStockMode = isAssetMode && modules.showStockPortfolios && assetsSubTab == AssetsSubTab.STOCKS
+                                val isPolicyMode = currentTab == VadeTab.DEBTS && financeSegment == FinanceSegment.POLICIES
                                 val isPeopleMode = currentTab == VadeTab.DEBTS && financeSegment == FinanceSegment.PEOPLE
                                 val fabInteractionSource = remember { MutableInteractionSource() }
                                 val targetFabContainer = when {
                                     isStockMode -> MaterialTheme.colorScheme.primary
                                     isAssetMode -> vade.dueSoon
+                                    isPolicyMode -> MaterialTheme.colorScheme.tertiary
                                     isPeopleMode -> vade.catCreditCard
                                     isGoalMode || isIncomeMode -> MaterialTheme.colorScheme.secondary
                                     else -> MaterialTheme.colorScheme.primary
@@ -1722,6 +1734,7 @@ fun VadePlanApp(
                                 val targetFabContent = when {
                                     isStockMode -> MaterialTheme.colorScheme.onPrimary
                                     isAssetMode -> MaterialTheme.colorScheme.onTertiary
+                                    isPolicyMode -> MaterialTheme.colorScheme.onTertiary
                                     isPeopleMode -> androidx.compose.ui.graphics.Color.White
                                     isGoalMode || isIncomeMode -> MaterialTheme.colorScheme.onSecondary
                                     else -> MaterialTheme.colorScheme.onPrimary
@@ -1741,6 +1754,7 @@ fun VadePlanApp(
                                     isIncomeMode -> stringResource(R.string.action_add_income)
                                     isStockMode -> stringResource(R.string.action_add_stock)
                                     isAssetMode -> stringResource(R.string.action_add_asset)
+                                    isPolicyMode -> stringResource(R.string.action_add_policy)
                                     isPeopleMode -> stringResource(R.string.action_add_person)
                                     else -> stringResource(R.string.action_add_debt)
                                 }
@@ -1772,6 +1786,12 @@ fun VadePlanApp(
                                                     SavingsAssetGroup.FX_CASH -> SavingsAssetType.USD
                                                 }
                                                 showAddAssetSheet = true
+                                            }
+                                            isPolicyMode -> {
+                                                editingAnnualExpenseId = null
+                                                addAnnualInitialCategory =
+                                                    uiState.selectedPolicyCategoryFilter ?: AnnualExpenseCategory.TRAFFIC_INSURANCE
+                                                showAddAnnualSheet = true
                                             }
                                             isPeopleMode -> {
                                                 editingLedgerId = null
@@ -1817,6 +1837,7 @@ fun VadePlanApp(
                                                 isIncomeMode -> "fab_add_income"
                                                 isStockMode -> "fab_add_stock"
                                                 isAssetMode -> "fab_add_asset"
+                                                isPolicyMode -> "fab_add_policy"
                                                 isPeopleMode -> "fab_add_ledger"
                                                 else -> "fab_add_debt"
                                             }
@@ -1927,12 +1948,21 @@ fun VadePlanApp(
                                         onOpenGoalsSection = {
                                             currentTab = VadeTab.GOALS
                                         },
+                                        onOpenPoliciesSection = {
+                                            financeSegment = FinanceSegment.POLICIES
+                                            currentTab = VadeTab.DEBTS
+                                        },
                                         onEditPayday = { showPaydayDialog = true },
                                         onViewReports = { currentTab = VadeTab.REPORTS },
                                         onQuickAddAsset = {
                                             editingAssetId = null
                                             addAssetInitialType = SavingsAssetType.GOLD_24K
                                             showAddAssetSheet = true
+                                        },
+                                        onQuickAddPolicy = {
+                                            editingAnnualExpenseId = null
+                                            addAnnualInitialCategory = AnnualExpenseCategory.TRAFFIC_INSURANCE
+                                            showAddAnnualSheet = true
                                         },
                                         onQuickAddPerson = {
                                             editingLedgerId = null
@@ -2066,6 +2096,32 @@ fun VadePlanApp(
                                                         }
                                                     }
                                                 },
+                                                onSelectPolicyCategory = viewModel::selectPolicyCategoryFilter,
+                                                onAddPolicy = { cat ->
+                                                    editingAnnualExpenseId = null
+                                                    addAnnualInitialCategory = cat
+                                                    showAddAnnualSheet = true
+                                                },
+                                                onEditPolicy = { exp ->
+                                                    editingAnnualExpenseId = exp.id
+                                                    addAnnualInitialCategory = exp.category
+                                                    showAddAnnualSheet = true
+                                                },
+                                                onRenewPolicy = { exp ->
+                                                    renewingPolicyId = exp.id
+                                                },
+                                                onCopyVaultItem = copyVaultItem,
+                                                onLinkVaultToPolicy = { exp ->
+                                                    editingVaultItemId = null
+                                                    vaultInitialCategoryName = VaultCategory.INSURANCE_POLICY.name
+                                                    vaultPrelinkDebtId = null
+                                                    vaultPrelinkAnnualId = exp.id
+                                                    showAddVaultSheet = true
+                                                },
+                                                onOpenNotificationSettings = {
+                                                    settingsInitialSection = SettingsSection.NOTIFICATIONS
+                                                    showSettingsHub = true
+                                                },
                                             )
                                         },
                                         detailPane = when {
@@ -2121,6 +2177,15 @@ fun VadePlanApp(
                                             pendingStatementInstallmentId = item.installment.id
                                         },
                                         onOpenDebtDetail = { debtId -> selectedDebtId = debtId },
+                                        onEditPolicy = { exp ->
+                                            editingAnnualExpenseId = exp.id
+                                            addAnnualInitialCategory = exp.category
+                                            showAddAnnualSheet = true
+                                        },
+                                        onOpenPolicies = {
+                                            financeSegment = FinanceSegment.POLICIES
+                                            currentTab = VadeTab.DEBTS
+                                        },
                                     )
 
                                     VadeTab.GOALS -> GoalsSimulatorScreen(
@@ -2143,36 +2208,6 @@ fun VadePlanApp(
                                                     "\"${goal.title}\" hedefine birikim eklendi."
                                                 )
                                             }
-                                        },
-                                        onAddAnnualExpense = {
-                                            editingAnnualExpenseId = null
-                                            showAddAnnualSheet = true
-                                        },
-                                        onEditAnnualExpense = { expense ->
-                                            editingAnnualExpenseId = expense.id
-                                            showAddAnnualSheet = true
-                                        },
-                                        onMarkAnnualExpensePaid = { expense ->
-                                            viewModel.markAnnualExpensePaid(expense) { prevDue, nextDue ->
-                                                scope.launch {
-                                                    val res = snackbarHostState.showSnackbar(
-                                                        message = "\"${expense.title}\" ödendi! Sonraki vade: ${DateUtils.formatDateShort(nextDue)}",
-                                                        actionLabel = "Geri Al",
-                                                        duration = SnackbarDuration.Long,
-                                                    )
-                                                    if (res == SnackbarResult.ActionPerformed) {
-                                                        viewModel.restoreAnnualExpenseDueDate(expense.id, prevDue)
-                                                    }
-                                                }
-                                            }
-                                        },
-                                        onCopyVaultItem = copyVaultItem,
-                                        onLinkVaultToAnnualExpense = { expense ->
-                                            editingVaultItemId = null
-                                            vaultInitialCategoryName = VaultCategory.INSURANCE_POLICY.name
-                                            vaultPrelinkDebtId = null
-                                            vaultPrelinkAnnualId = expense.id
-                                            showAddVaultSheet = true
                                         },
                                     )
 
@@ -2284,11 +2319,10 @@ fun VadePlanApp(
             AddDebtSheet(
                 initialCategory = addSheetInitialCategory,
                 defaultReminderDays = uiState.reminderSettings.defaultDaysBefore,
-                kkdfDefaultMode = uiState.personalization.kkdfDefaultMode,
                 customTags = uiState.personalization.customTags,
                 favoriteInstitutions = uiState.personalization.favoriteInstitutions,
                 onDismiss = { showAddDebtSheet = false },
-                onSave = { title, institution, category, planType, amount, mode, count, firstDue, remDays, tags, notes, renewalCat, renewalDate, renewalWarnDays, principal, monthlyRate, includeTax, origTerm, priorPaid, ccStatementMode, isAutoPay, customInstallments ->
+                onSave = { title, institution, category, planType, amount, mode, count, firstDue, remDays, tags, notes, renewalCat, renewalDate, renewalWarnDays, principal, monthlyRate, _, origTerm, priorPaid, ccStatementMode, isAutoPay, customInstallments ->
                     viewModel.addDebt(
                         title = title,
                         institution = institution,
@@ -2306,7 +2340,7 @@ fun VadePlanApp(
                         renewalWarningDaysBefore = renewalWarnDays,
                         principalAmount = principal,
                         monthlyInterestRate = monthlyRate,
-                        includeKkdfBsmv = includeTax,
+                        includeKkdfBsmv = false,
                         originalTermMonths = origTerm,
                         priorPaidInstallments = priorPaid,
                         creditCardStatementMode = ccStatementMode,
@@ -2511,11 +2545,12 @@ fun VadePlanApp(
         if (showAddAnnualSheet) {
             AddAnnualExpenseSheet(
                 editingExpense = editingAnnualExpense,
+                initialCategory = addAnnualInitialCategory,
                 onDismiss = {
                     showAddAnnualSheet = false
                     editingAnnualExpenseId = null
                 },
-                onSave = { title, category, recurrence, amount, nextDue, warnDays, tags, notes ->
+                onSave = { title, category, recurrence, amount, installmentCount, companyName, nextDue, warnDays, tags, notes, syncToDebts, firstInstDue ->
                     val existing = editingAnnualExpense
                     if (existing == null) {
                         viewModel.addAnnualExpense(
@@ -2527,10 +2562,19 @@ fun VadePlanApp(
                             warningDaysBefore = warnDays,
                             tags = tags,
                             notes = notes,
+                            installmentCount = installmentCount,
+                            companyName = companyName,
+                            syncInstallmentsToDebts = syncToDebts,
+                            firstInstallmentDueDateEpochDay = firstInstDue,
                         ) {
                             showAddAnnualSheet = false
                             scope.launch {
-                                snackbarHostState.showSnackbar("\"$title\" yıllık gideri eklendi.")
+                                val msg = if (syncToDebts && installmentCount > 1) {
+                                    "\"$title\" poliçesi ve $installmentCount taksit planı eklendi."
+                                } else {
+                                    "\"$title\" poliçesi eklendi."
+                                }
+                                snackbarHostState.showSnackbar(msg)
                             }
                         }
                     } else {
@@ -2544,6 +2588,8 @@ fun VadePlanApp(
                             warningDaysBefore = warnDays,
                             tags = tags,
                             notes = notes,
+                            installmentCount = installmentCount,
+                            companyName = companyName,
                         ) {
                             showAddAnnualSheet = false
                             editingAnnualExpenseId = null
@@ -2558,7 +2604,35 @@ fun VadePlanApp(
                     showAddAnnualSheet = false
                     editingAnnualExpenseId = null
                     scope.launch {
-                        snackbarHostState.showSnackbar("Yıllık gider silindi.")
+                        snackbarHostState.showSnackbar("Poliçe kaydı silindi.")
+                    }
+                },
+            )
+        }
+
+        renewingPolicy?.let { targetPolicy ->
+            RenewPolicyDialog(
+                policy = targetPolicy,
+                onDismiss = { renewingPolicyId = null },
+                onConfirm = { newDue, newAmount, newInstallments, newCompany ->
+                    renewingPolicyId = null
+                    viewModel.renewAnnualExpense(
+                        existing = targetPolicy,
+                        newDueDateEpochDay = newDue,
+                        newAmount = newAmount,
+                        newInstallmentCount = newInstallments,
+                        newCompanyName = newCompany,
+                    ) { previousSnapshot ->
+                        scope.launch {
+                            val res = snackbarHostState.showSnackbar(
+                                message = "\"${targetPolicy.title}\" yenilendi! Yeni bitiş: ${DateUtils.formatDateShort(newDue)}",
+                                actionLabel = "Geri Al",
+                                duration = SnackbarDuration.Long,
+                            )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                viewModel.restoreAnnualExpenseSnapshot(previousSnapshot)
+                            }
+                        }
                     }
                 },
             )

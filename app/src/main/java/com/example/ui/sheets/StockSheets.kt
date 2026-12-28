@@ -123,19 +123,23 @@ fun AddEditStockPortfolioSheet(
     ModalBottomSheet(
         onDismissRequest = requestClose,
         sheetState = sheetState,
+        dragHandle = null,
     ) {
         BackHandler(enabled = hasUnsavedChanges) {
             showDiscardDialog = true
         }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .navigationBarsPadding()
-                .imePadding(),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            SheetDeliberateDragHandle(onRequestDismiss = requestClose)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .preventSheetScrollDismiss()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .navigationBarsPadding()
+                    .imePadding(),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
             Text(
                 text = if (existing == null) "Yeni Hisse Portföyü" else "Portföyü Düzenle",
                 style = MaterialTheme.typography.titleLarge,
@@ -249,6 +253,7 @@ fun AddEditStockPortfolioSheet(
                 }
             }
             Spacer(modifier = Modifier.height(8.dp))
+            }
         }
     }
 
@@ -328,16 +333,20 @@ fun StockSymbolSearchSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = null,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .navigationBarsPadding()
-                .imePadding(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            SheetDeliberateDragHandle(onRequestDismiss = onDismiss)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .preventSheetScrollDismiss()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .navigationBarsPadding()
+                    .imePadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             Text(
                 text = "Hisse / ETF Ara & Seç",
                 style = MaterialTheme.typography.titleLarge,
@@ -525,6 +534,7 @@ fun StockSymbolSearchSheet(
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
+            }
         }
     }
 }
@@ -721,19 +731,23 @@ fun AddEditStockTransactionSheet(
     ModalBottomSheet(
         onDismissRequest = requestClose,
         sheetState = sheetState,
+        dragHandle = null,
     ) {
         BackHandler(enabled = hasUnsavedChanges) {
             showDiscardDialog = true
         }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .navigationBarsPadding()
-                .imePadding(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            SheetDeliberateDragHandle(onRequestDismiss = requestClose)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .preventSheetScrollDismiss()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .navigationBarsPadding()
+                    .imePadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1023,6 +1037,7 @@ fun AddEditStockTransactionSheet(
                 }
             }
             Spacer(modifier = Modifier.height(8.dp))
+            }
         }
     }
 

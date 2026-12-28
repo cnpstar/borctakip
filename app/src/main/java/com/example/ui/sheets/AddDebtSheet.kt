@@ -29,13 +29,10 @@ import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.EditCalendar
-import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Percent
 import androidx.compose.material.icons.filled.ReceiptLong
-import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -78,7 +75,6 @@ import com.example.data.model.CustomInstallmentDraft
 import com.example.data.model.CustomTagItem
 import com.example.data.model.DebtCategory
 import com.example.data.model.InstallmentEntity
-import com.example.data.model.KkdfDefaultMode
 import com.example.data.model.PersonalizationPreferences
 import com.example.data.model.PlanType
 import com.example.data.model.TagUtils
@@ -92,19 +88,11 @@ import java.util.Locale
 private fun DebtCategory.prefersPrincipalWithInterest(): Boolean =
     this == DebtCategory.LOAN || this == DebtCategory.OVERDRAFT || this == DebtCategory.CASH_ADVANCE
 
-private fun resolveKkdfDefault(mode: KkdfDefaultMode, category: DebtCategory): Boolean =
-    when (mode) {
-        KkdfDefaultMode.ALWAYS_ON -> category != DebtCategory.SUBSCRIPTION_BILL
-        KkdfDefaultMode.ALWAYS_OFF -> false
-        KkdfDefaultMode.AUTO_BY_CATEGORY -> InterestCalculator.defaultIncludeKkdfBsmv(category)
-    }
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AddDebtSheet(
     initialCategory: DebtCategory,
     defaultReminderDays: Int,
-    kkdfDefaultMode: KkdfDefaultMode = KkdfDefaultMode.AUTO_BY_CATEGORY,
     customTags: List<CustomTagItem> = emptyList(),
     favoriteInstitutions: List<String> = PersonalizationPreferences.DEFAULT_FAVORITE_INSTITUTIONS,
     onDismiss: () -> Unit,
@@ -167,18 +155,10 @@ fun AddDebtSheet(
     var monthlyInterestRateText by remember { mutableStateOf("") }
     var userEditedRate by remember { mutableStateOf(false) }
     var rateAutoSolved by remember { mutableStateOf(false) }
-    var includeKkdfBsmv by remember(initialCategory, kkdfDefaultMode) {
-        mutableStateOf(resolveKkdfDefault(kkdfDefaultMode, initialCategory))
-    }
 
     var firstDueDateEpochDay by remember { mutableLongStateOf(DateUtils.todayEpochDay() + 7L) }
     var reminderDays by remember(defaultReminderDays) { mutableIntStateOf(defaultReminderDays) }
     var isAutoPay by remember { mutableStateOf(false) }
-    var trackPolicyRenewal by remember { mutableStateOf(false) }
-    var renewalCategory by remember { mutableStateOf(AnnualExpenseCategory.TRAFFIC_INSURANCE) }
-    var renewalDateEpochDay by remember { mutableLongStateOf(DateUtils.addMonths(DateUtils.todayEpochDay() + 7L, 12)) }
-    var renewalWarningDays by remember { mutableIntStateOf(AnnualExpenseCategory.TRAFFIC_INSURANCE.legalRenewalWindowDays) }
-    var showRenewalDatePicker by remember { mutableStateOf(false) }
     var selectedTags by remember { mutableStateOf<List<String>>(emptyList()) }
     var customTagInput by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
@@ -209,8 +189,7 @@ fun AddDebtSheet(
         customScheduleRows.any { it.amountText.isNotBlank() } ||
         notes.isNotBlank() ||
         customTagInput.isNotBlank() ||
-        selectedTags.isNotEmpty() ||
-        trackPolicyRenewal
+        selectedTags.isNotEmpty()
 
     val requestClose: () -> Unit = {
         if (hasUnsavedChanges) showDiscardDialog = true else onDismiss()
@@ -257,7 +236,6 @@ fun AddDebtSheet(
         parsedMonthlyRate,
         parsedTotalTerm,
         parsedRemainingTerm,
-        includeKkdfBsmv,
     ) {
         if (selectedPlanType == PlanType.INSTALLMENT &&
             amountMode == AmountInputMode.PRINCIPAL_WITH_INTEREST &&
@@ -268,7 +246,7 @@ fun AddDebtSheet(
                 monthlyInterestRatePercent = parsedMonthlyRate,
                 totalTermMonths = parsedTotalTerm,
                 remainingTermMonths = parsedRemainingTerm,
-                includeKkdfBsmv = includeKkdfBsmv,
+                includeKkdfBsmv = false,
             )
         } else {
             null
@@ -389,7 +367,6 @@ fun AddDebtSheet(
         parsedPrincipalInput,
         parsedAmount,
         parsedTotalTerm,
-        includeKkdfBsmv,
         userEditedRate,
         effectiveCustomDrafts,
         customDraftsAllPositive,
@@ -413,7 +390,7 @@ fun AddDebtSheet(
                 principalAmount = parsedPrincipalInput,
                 installments = mockInsts,
                 nominalRatePercentHint = 0.0,
-                includeKkdfBsmv = includeKkdfBsmv,
+                includeKkdfBsmv = false,
                 originalTermMonths = parsedTotalTerm,
                 priorPaidInstallments = 0,
             )
@@ -430,7 +407,7 @@ fun AddDebtSheet(
                 principalAmount = parsedPrincipalInput,
                 monthlyInstallment = parsedAmount,
                 totalTermMonths = parsedTotalTerm,
-                includeKkdfBsmv = includeKkdfBsmv,
+                includeKkdfBsmv = false,
             )
             if (solved != null) {
                 monthlyInterestRateText = String.format(Locale.US, "%.2f", solved)
@@ -444,7 +421,6 @@ fun AddDebtSheet(
         effectiveCustomDrafts,
         parsedPrincipalInput,
         parsedMonthlyRate,
-        includeKkdfBsmv,
         parsedTotalTerm,
         priorPaidCount,
     ) {
@@ -463,7 +439,7 @@ fun AddDebtSheet(
                 principalAmount = parsedPrincipalInput,
                 installments = mockInsts,
                 nominalRatePercentHint = parsedMonthlyRate,
-                includeKkdfBsmv = includeKkdfBsmv,
+                includeKkdfBsmv = false,
                 originalTermMonths = parsedTotalTerm,
                 priorPaidInstallments = priorPaidCount,
             )
@@ -479,7 +455,6 @@ fun AddDebtSheet(
         parsedMonthlyRate,
         parsedTotalTerm,
         parsedRemainingTerm,
-        includeKkdfBsmv,
         customDraftsAllPositive,
     ) {
         if (selectedPlanType == PlanType.INSTALLMENT &&
@@ -493,7 +468,7 @@ fun AddDebtSheet(
                 monthlyInterestRatePercent = parsedMonthlyRate,
                 totalTermMonths = parsedTotalTerm,
                 remainingTermMonths = parsedRemainingTerm,
-                includeKkdfBsmv = includeKkdfBsmv,
+                includeKkdfBsmv = false,
             )
         } else {
             null
@@ -505,7 +480,6 @@ fun AddDebtSheet(
         selectedPlanType,
         parsedAmount,
         parsedMonthlyRate,
-        includeKkdfBsmv,
     ) {
         if (selectedCategory != DebtCategory.SUBSCRIPTION_BILL &&
             selectedPlanType != PlanType.INSTALLMENT &&
@@ -515,7 +489,7 @@ fun AddDebtSheet(
             InterestCalculator.calculateRevolvingPreview(
                 balance = parsedAmount,
                 monthlyInterestRatePercent = parsedMonthlyRate,
-                includeKkdfBsmv = includeKkdfBsmv,
+                includeKkdfBsmv = false,
             )
         } else {
             null
@@ -526,8 +500,6 @@ fun AddDebtSheet(
         selectedPlanType == PlanType.MONTHLY_RECURRING
     val isCreditCardPendingMode = isCreditCardRecurring &&
         creditCardStatementMode == CreditCardStatementMode.PENDING_STATEMENT
-
-    val effectiveMonthlyRate = InterestCalculator.effectiveMonthlyRatePercent(parsedMonthlyRate, includeKkdfBsmv)
 
     val previewPerMonth = when {
         isCreditCardPendingMode -> 0.0
@@ -660,7 +632,6 @@ fun AddDebtSheet(
                 0
             }
             val rateToSave = if (selectedCategory == DebtCategory.SUBSCRIPTION_BILL) 0.0 else parsedMonthlyRate
-            val kkdfToSave = if (selectedCategory == DebtCategory.SUBSCRIPTION_BILL) false else includeKkdfBsmv
             val customToSave = if ((usingCustomTable || usingFirstInstallmentDiff) && customDraftsAllPositive) {
                 effectiveCustomDrafts
             } else {
@@ -678,12 +649,12 @@ fun AddDebtSheet(
                 reminderDays,
                 combinedTags,
                 notes,
-                if (trackPolicyRenewal) renewalCategory else null,
-                if (trackPolicyRenewal) renewalDateEpochDay else null,
-                if (trackPolicyRenewal) renewalWarningDays else 0,
+                null,
+                null,
+                0,
                 principalToSave,
                 rateToSave,
-                kkdfToSave,
+                false,
                 totalTerm,
                 priorPaidToSave,
                 creditCardStatementMode,
@@ -696,6 +667,7 @@ fun AddDebtSheet(
     ModalBottomSheet(
         onDismissRequest = requestClose,
         sheetState = sheetState,
+        dragHandle = null,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
         BackHandler(enabled = hasUnsavedChanges) {
@@ -703,10 +675,12 @@ fun AddDebtSheet(
         }
 
         Column(modifier = Modifier.fillMaxWidth()) {
+            SheetDeliberateDragHandle(onRequestDismiss = requestClose)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
+                    .preventSheetScrollDismiss()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 16.dp),
@@ -758,7 +732,6 @@ fun AddDebtSheet(
                                             userEditedRate = false
                                             rateAutoSolved = false
                                         }
-                                        includeKkdfBsmv = resolveKkdfDefault(kkdfDefaultMode, cat)
                                         amountMode = if (cat.prefersPrincipalWithInterest()) {
                                             AmountInputMode.PRINCIPAL_WITH_INTEREST
                                         } else {
@@ -1380,10 +1353,10 @@ fun AddDebtSheet(
                     }
                 }
 
-                // Section 3: Interest & Optional KKDF + BSMV (hidden for bills/subscriptions)
+                // Section 3: Interest (hidden for bills/subscriptions)
                 if (selectedCategory != DebtCategory.SUBSCRIPTION_BILL) {
                     FormSectionCard(
-                        title = "Faiz ve Vergi",
+                        title = "Faiz Bilgisi",
                         subtitle = when {
                             selectedPlanType == PlanType.INSTALLMENT && amountMode == AmountInputMode.PER_INSTALLMENT ->
                                 "Ana para + vade + taksitten faizi otomatik bulur"
@@ -1412,8 +1385,6 @@ fun AddDebtSheet(
                                     when {
                                         rateAutoSolved ->
                                             "Taksitten otomatik hesaplandı. Yanlışsa elle düzeltebilirsiniz."
-                                        parsedMonthlyRate > 0.0 && includeKkdfBsmv ->
-                                            "Vergiler dahil efektif aylık oran: ${InterestCalculator.formatPercent(effectiveMonthlyRate)}"
                                         parsedMonthlyRate > 0.0 ->
                                             "Aylık faiz oranı: ${InterestCalculator.formatPercent(parsedMonthlyRate)}"
                                         else ->
@@ -1440,14 +1411,14 @@ fun AddDebtSheet(
                                             ?: InterestCalculator.solveMonthlyInterestRateFromSchedule(
                                                 principalAmount = parsedPrincipalInput,
                                                 installmentAmounts = effectiveCustomDrafts.map { it.amount },
-                                                includeKkdfBsmv = includeKkdfBsmv,
+                                                includeKkdfBsmv = false,
                                             )
                                     } else {
                                         InterestCalculator.solveMonthlyInterestRatePercent(
                                             principalAmount = parsedPrincipalInput,
                                             monthlyInstallment = parsedAmount,
                                             totalTermMonths = parsedTotalTerm,
-                                            includeKkdfBsmv = includeKkdfBsmv,
+                                            includeKkdfBsmv = false,
                                         )
                                     }
                                     if (solved != null) {
@@ -1465,56 +1436,6 @@ fun AddDebtSheet(
                                 Icon(Icons.Filled.Calculate, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Taksitten Faizi Otomatik Bul")
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clickable { includeKkdfBsmv = !includeKkdfBsmv }
-                                .testTag("debt_kkdf_bsmv_checkbox_row"),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(
-                                checked = includeKkdfBsmv,
-                                onCheckedChange = { includeKkdfBsmv = it },
-                                modifier = Modifier.testTag("debt_kkdf_bsmv_checkbox"),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "KKDF + BSMV vergilerini ekle (Opsiyonel)",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-
-                        AnimatedVisibility(visible = includeKkdfBsmv) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = "KKDF (%15) + BSMV (%15) aktif",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    )
-                                    Text(
-                                        text = if (parsedMonthlyRate > 0.0) {
-                                            "Faiz üzerine toplam %30 vergi eklenir · Efektif aylık oran: ${InterestCalculator.formatPercent(effectiveMonthlyRate)}"
-                                        } else {
-                                            "İhtiyaç, taşıt ve KMH faizlerine %15 KKDF + %15 BSMV eklenir."
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    )
-                                }
                             }
                         }
                     }
@@ -1651,9 +1572,9 @@ fun AddDebtSheet(
                                                 fontWeight = FontWeight.Bold,
                                             )
                                         }
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Column(horizontalAlignment = Alignment.End) {
                                             Text(
-                                                text = "Net Faiz",
+                                                text = "Toplam Faiz",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
@@ -1663,21 +1584,6 @@ fun AddDebtSheet(
                                                 fontWeight = FontWeight.Bold,
                                                 color = vade.dueSoon,
                                             )
-                                        }
-                                        if (includeKkdfBsmv && customBreakdownPreview.totalTax > 0.01) {
-                                            Column(horizontalAlignment = Alignment.End) {
-                                                Text(
-                                                    text = "KKDF + BSMV",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                                Text(
-                                                    text = maskedCurrency(customBreakdownPreview.totalTax, false),
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = vade.overdue,
-                                                )
-                                            }
                                         }
                                     }
                                     Text(
@@ -1703,7 +1609,7 @@ fun AddDebtSheet(
                                                 fontWeight = FontWeight.Bold,
                                             )
                                         }
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Column(horizontalAlignment = Alignment.End) {
                                             Text(
                                                 text = "Toplam Faiz",
                                                 style = MaterialTheme.typography.labelSmall,
@@ -1716,21 +1622,6 @@ fun AddDebtSheet(
                                                 color = vade.dueSoon,
                                             )
                                         }
-                                        if (includeKkdfBsmv && activeLoanPreview.totalTaxAllTerms > 0.01) {
-                                            Column(horizontalAlignment = Alignment.End) {
-                                                Text(
-                                                    text = "KKDF + BSMV",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                                Text(
-                                                    text = maskedCurrency(activeLoanPreview.totalTaxAllTerms, false),
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = vade.overdue,
-                                                )
-                                            }
-                                        }
                                     }
                                     Text(
                                         text = "Tüm vade toplam geri ödeme: ${maskedCurrency(activeLoanPreview.totalRepaymentAllTerms, false)}",
@@ -1740,11 +1631,7 @@ fun AddDebtSheet(
                                 } else if (revolvingPreview != null) {
                                     HorizontalDivider(color = accentColor.copy(alpha = 0.16f))
                                     Text(
-                                        text = if (includeKkdfBsmv) {
-                                            "Aylık tahmini faiz+vergi yükü: ${maskedCurrency(revolvingPreview.monthlyTotalCost)} (Günlük ≈ ${maskedCurrency(revolvingPreview.dailyTotalCost)})"
-                                        } else {
-                                            "Aylık tahmini faiz yükü: ${maskedCurrency(revolvingPreview.monthlyNetInterest)} (Günlük ≈ ${maskedCurrency(revolvingPreview.dailyTotalCost)})"
-                                        },
+                                        text = "Aylık tahmini faiz yükü: ${maskedCurrency(revolvingPreview.monthlyNetInterest)} (Günlük ≈ ${maskedCurrency(revolvingPreview.dailyTotalCost)})",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = vade.dueSoon,
@@ -1818,169 +1705,13 @@ fun AddDebtSheet(
                     }
                 }
 
-                // Section 5: Policy Renewal, Tags & Notes
+                // Section 5: Tags & Notes
                 FormSectionCard(
-                    title = "Poliçe, Etiket ve Notlar",
-                    subtitle = "Opsiyonel yenileme uyarısı ve maliyet gruplama",
+                    title = "Etiketler ve Notlar",
+                    subtitle = "Maliyet gruplama (#Ev, #Araba vb.) ve açıklama",
                     icon = Icons.Filled.LocalOffer,
                     accentColor = accentColor,
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(
-                                    width = 1.dp,
-                                    color = if (trackPolicyRenewal) {
-                                        accentColor.copy(alpha = 0.45f)
-                                    } else {
-                                        MaterialTheme.colorScheme.outlineVariant
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                )
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.VerifiedUser,
-                                        contentDescription = null,
-                                        tint = accentColor,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                    Column {
-                                        Text(
-                                            text = "Poliçe / Yenileme Uyarısı Ekle",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                        Text(
-                                            text = "Kasko, trafik, DASK veya konut yenileme zamanı gelince uyarır",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Switch(
-                                    checked = trackPolicyRenewal,
-                                    onCheckedChange = { enabled ->
-                                        trackPolicyRenewal = enabled
-                                        if (enabled) {
-                                            renewalDateEpochDay = DateUtils.addMonths(firstDueDateEpochDay, 12)
-                                            if (selectedTags.isEmpty()) {
-                                                selectedTags = listOf(renewalCategory.defaultTag)
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.testTag("debt_policy_renewal_switch"),
-                                )
-                            }
-
-                            AnimatedVisibility(visible = trackPolicyRenewal) {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    val policyTypes = listOf(
-                                        AnnualExpenseCategory.TRAFFIC_INSURANCE,
-                                        AnnualExpenseCategory.KASKO,
-                                        AnnualExpenseCategory.DASK,
-                                        AnnualExpenseCategory.HOME_FIRE_INSURANCE,
-                                        AnnualExpenseCategory.INSPECTION,
-                                        AnnualExpenseCategory.OTHER,
-                                    )
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        policyTypes.forEach { pType ->
-                                            FilterChip(
-                                                selected = renewalCategory == pType,
-                                                onClick = {
-                                                    renewalCategory = pType
-                                                    renewalWarningDays = pType.legalRenewalWindowDays
-                                                    if (selectedTags.isEmpty()) {
-                                                        selectedTags = listOf(pType.defaultTag)
-                                                    }
-                                                },
-                                                label = { Text("${pType.shortTitleTr} (${pType.legalRenewalWindowDays}g)") },
-                                                modifier = Modifier.testTag("debt_policy_type_${pType.name.lowercase(Locale.US)}"),
-                                            )
-                                        }
-                                    }
-
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(10.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.Top,
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Gavel,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.secondary,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                            Text(
-                                                text = renewalCategory.renewalRuleSummaryTr,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            )
-                                        }
-                                    }
-
-                                    OutlinedButton(
-                                        onClick = { showRenewalDatePicker = true },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(48.dp)
-                                            .testTag("debt_renewal_date_btn"),
-                                        shape = fieldShape,
-                                    ) {
-                                        Icon(Icons.Filled.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Poliçe Bitiş Tarihi: ${DateUtils.formatDateShort(renewalDateEpochDay)}")
-                                    }
-
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        listOf(7, 10, 14, 15, 30, 60).forEach { days ->
-                                            FilterChip(
-                                                selected = renewalWarningDays == days,
-                                                onClick = { renewalWarningDays = days },
-                                                label = {
-                                                    Text(
-                                                        if (days == renewalCategory.legalRenewalWindowDays) "$days gün (Yasal)"
-                                                        else "$days gün önce"
-                                                    )
-                                                },
-                                                modifier = Modifier.testTag("debt_renewal_warn_$days"),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
 
                     val mergedTags = remember(customTags) {
                         val customMap = customTags.associateBy { it.name.lowercase(Locale.forLanguageTag("tr-TR")) }
@@ -2088,35 +1819,6 @@ fun AddDebtSheet(
             },
         ) {
             DatePicker(state = datePickerState)
-        }
-    }
-
-    if (showRenewalDatePicker) {
-        val renewalPickerState = rememberDatePickerState(
-            initialSelectedDateMillis = DateUtils.epochDayToUtcMillis(renewalDateEpochDay),
-        )
-        DatePickerDialog(
-            onDismissRequest = { showRenewalDatePicker = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        renewalPickerState.selectedDateMillis?.let { millis ->
-                            renewalDateEpochDay = DateUtils.millisUtcToEpochDay(millis)
-                        }
-                        showRenewalDatePicker = false
-                    },
-                    modifier = Modifier.testTag("renewal_date_picker_confirm_btn"),
-                ) {
-                    Text("Seç")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRenewalDatePicker = false }) {
-                    Text("İptal")
-                }
-            },
-        ) {
-            DatePicker(state = renewalPickerState)
         }
     }
 

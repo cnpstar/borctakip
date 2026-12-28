@@ -32,7 +32,7 @@ class VadePlanFlagshipFeaturesTest {
         assertEquals(12, parsed.installmentCount)
         assertEquals(3.49, parsed.monthlyInterestRate, 0.01)
         assertEquals(DebtCategory.LOAN, parsed.debtCategory)
-        assertTrue(parsed.includeKkdfBsmv)
+        assertFalse(parsed.includeKkdfBsmv)
     }
 
     @Test
@@ -74,6 +74,37 @@ class VadePlanFlagshipFeaturesTest {
 
         assertNull(SmartDebtParser.parse("", refToday))
         assertNull(SmartDebtParser.parse("sadece yazı", refToday))
+    }
+
+    @Test
+    fun smartDebtParser_parsesInsurancePoliciesWithInstallmentsAndStatutoryWindow() {
+        val kasko = SmartDebtParser.parse("Kasko 18.000 6 taksit", refToday)!!
+        assertEquals(SmartEntryKind.POLICY, kasko.kind)
+        assertEquals(com.example.data.model.AnnualExpenseCategory.KASKO, kasko.policyCategory)
+        assertEquals(18_000.0, kasko.amount, 0.01)
+        assertEquals(6, kasko.installmentCount)
+        assertEquals(30, kasko.policyCategory.legalRenewalWindowDays)
+
+        val dask = SmartDebtParser.parse("DASK 1.850", refToday)!!
+        assertEquals(SmartEntryKind.POLICY, dask.kind)
+        assertEquals(com.example.data.model.AnnualExpenseCategory.DASK, dask.policyCategory)
+        assertEquals(1_850.0, dask.amount, 0.01)
+        assertEquals(1, dask.installmentCount)
+        assertEquals(60, dask.policyCategory.legalRenewalWindowDays)
+
+        val traffic = SmartDebtParser.parse("Trafik sigortası 9.500 3 taksit", refToday)!!
+        assertEquals(SmartEntryKind.POLICY, traffic.kind)
+        assertEquals(com.example.data.model.AnnualExpenseCategory.TRAFFIC_INSURANCE, traffic.policyCategory)
+        assertEquals(9_500.0, traffic.amount, 0.01)
+        assertEquals(3, traffic.installmentCount)
+        assertEquals(14, traffic.policyCategory.legalRenewalWindowDays)
+
+        val fire = SmartDebtParser.parse("Yangın sigortası 4.200 4 taksit", refToday)!!
+        assertEquals(SmartEntryKind.POLICY, fire.kind)
+        assertEquals(com.example.data.model.AnnualExpenseCategory.HOME_FIRE_INSURANCE, fire.policyCategory)
+        assertEquals(4_200.0, fire.amount, 0.01)
+        assertEquals(4, fire.installmentCount)
+        assertEquals(30, fire.policyCategory.legalRenewalWindowDays)
     }
 
     @Test

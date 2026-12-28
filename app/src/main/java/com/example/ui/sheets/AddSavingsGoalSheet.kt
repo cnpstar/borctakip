@@ -150,6 +150,7 @@ fun AddSavingsGoalSheet(
     ModalBottomSheet(
         onDismissRequest = requestClose,
         sheetState = sheetState,
+        dragHandle = null,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
         BackHandler(enabled = hasUnsavedChanges) {
@@ -157,10 +158,12 @@ fun AddSavingsGoalSheet(
         }
 
         Column(modifier = Modifier.fillMaxWidth()) {
+            SheetDeliberateDragHandle(onRequestDismiss = requestClose)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
+                    .preventSheetScrollDismiss()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 16.dp),

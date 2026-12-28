@@ -467,8 +467,8 @@ private fun OnboardingCockpitPage() {
         listOf(
             CockpitFeature(
                 icon = Icons.Filled.Calculate,
-                title = "KKDF/BSMV Faiz Çözücü",
-                subtitle = "Gerçek kredi ve taksit maliyetini vergiyle hesapla",
+                title = "Akıllı Faiz & Taksit Çözücü",
+                subtitle = "Anapara, vade ve taksit planını anında hesapla",
             ),
             CockpitFeature(
                 icon = Icons.Filled.SwipeRight,

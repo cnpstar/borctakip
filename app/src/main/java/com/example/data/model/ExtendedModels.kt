@@ -60,7 +60,7 @@ enum class AnnualExpenseCategory(
         defaultRecurrence = AnnualRecurrence.YEARLY,
         defaultTag = "Araba",
         legalRenewalWindowDays = 14,
-        renewalRuleSummaryTr = "SEDDK/SBM kuralına göre poliçe bitişinden en erken 14 gün önce yenilenebilir. Gecikmede her 30 günde +%5 sürprim uygulanır.",
+        renewalRuleSummaryTr = "SEDDK/SBM kuralına göre bitişten en erken 14 gün önce yenilenebilir. Süre aşımında araç sigortasız kalır ve her 30 günde +%5 (azami +%50) gecikme sürprimi uygulanır.",
     ),
     KASKO(
         titleTr = "Kasko Sigortası",
@@ -68,7 +68,7 @@ enum class AnnualExpenseCategory(
         defaultRecurrence = AnnualRecurrence.YEARLY,
         defaultTag = "Araba",
         legalRenewalWindowDays = 30,
-        renewalRuleSummaryTr = "SBM ve sigorta şirketleri poliçe bitişinden en erken 30 gün önce yenileme açar; yeni poliçe gün kaybı olmadan bitiş saatinde başlar.",
+        renewalRuleSummaryTr = "Poliçe bitişinden en erken 30 gün önce gün kaybı olmadan (bitiş saati 12:00 itibarıyla) yenilenebilir; gecikmede hasarsızlık indirimi riske girer.",
     ),
     DASK(
         titleTr = "DASK (Zorunlu Deprem)",
@@ -76,7 +76,7 @@ enum class AnnualExpenseCategory(
         defaultRecurrence = AnnualRecurrence.YEARLY,
         defaultTag = "Ev",
         legalRenewalWindowDays = 60,
-        renewalRuleSummaryTr = "DASK poliçesi bitiş tarihinden en erken 60 gün önce yenilenebilir; zamanında yenilemede %20 yenileme indirimi korunur.",
+        renewalRuleSummaryTr = "Resmî DASK tarifesine göre bitişten en erken 60 gün önce yenilenebilir. Süresi içinde yenilemede %20 indirim ve kesintisiz teminat korunur.",
     ),
     HOME_FIRE_INSURANCE(
         titleTr = "Konut / Yangın Sigortası",
@@ -84,7 +84,7 @@ enum class AnnualExpenseCategory(
         defaultRecurrence = AnnualRecurrence.YEARLY,
         defaultTag = "Ev",
         legalRenewalWindowDays = 30,
-        renewalRuleSummaryTr = "Konut paket ve yangın sigortaları bitişten en erken 30 gün önce yenilemeye açılır; teminat bedelleri güncellenebilir.",
+        renewalRuleSummaryTr = "Konut ve yangın sigortaları bitişten en erken 30 gün önce teminat bedelleri güncellenerek kesintisiz yenilenebilir.",
     ),
     INSPECTION(
         titleTr = "Araç Muayenesi (TÜVTÜRK)",
@@ -120,6 +120,20 @@ enum class AnnualExpenseCategory(
     );
 
     companion object {
+        val CORE_INSURANCE_CATEGORIES: List<AnnualExpenseCategory> = listOf(
+            TRAFFIC_INSURANCE,
+            KASKO,
+            DASK,
+            HOME_FIRE_INSURANCE,
+        )
+
+        val OTHER_ANNUAL_CATEGORIES: List<AnnualExpenseCategory> = listOf(
+            INSPECTION,
+            MTV,
+            ANNUAL_SUBSCRIPTION,
+            OTHER,
+        )
+
         fun fromNameSafe(name: String): AnnualExpenseCategory =
             entries.firstOrNull { it.name == name } ?: OTHER
     }
@@ -151,7 +165,27 @@ data class AnnualExpenseEntity(
     val tags: String = "",
     val notes: String = "",
     val createdAtMillis: Long = System.currentTimeMillis(),
+    val installmentCount: Int = 1,
+    val companyName: String = "",
 ) {
+    val safeInstallmentCount: Int
+        get() = installmentCount.coerceIn(1, 24)
+
+    val perInstallmentAmount: Double
+        get() = if (safeInstallmentCount > 1) {
+            com.example.data.MoneyMath.round2Double(
+                com.example.data.MoneyMath.div(
+                    com.example.data.MoneyMath.bd(amount),
+                    com.example.data.MoneyMath.bd(safeInstallmentCount.toDouble()),
+                )
+            )
+        } else {
+            amount
+        }
+
+    val paymentPlanSummaryTr: String
+        get() = if (safeInstallmentCount <= 1) "Peşin" else "$safeInstallmentCount Taksit"
+
     val annualTotalAmount: Double
         get() = amount * recurrence.cyclesPerYear
 
@@ -161,12 +195,21 @@ data class AnnualExpenseEntity(
     val effectiveWarningDays: Int
         get() = if (warningDaysBefore > 0) warningDaysBefore else category.legalRenewalWindowDays
 
+    fun reminderTriggerEpochDay(): Long = nextDueDateEpochDay - effectiveWarningDays.toLong()
+
     fun isInRenewalWindow(todayEpochDay: Long): Boolean {
         return (nextDueDateEpochDay - todayEpochDay) <= effectiveWarningDays.toLong()
     }
 
     fun daysUntilRenewalOpens(todayEpochDay: Long): Long {
         return (nextDueDateEpochDay - todayEpochDay - effectiveWarningDays.toLong()).coerceAtLeast(0L)
+    }
+
+    fun cycleProgressFraction(todayEpochDay: Long): Float {
+        val cycleDays = (recurrence.monthsPerCycle * 30L).coerceAtLeast(1L)
+        val remainingDays = nextDueDateEpochDay - todayEpochDay
+        val elapsedDays = cycleDays - remainingDays
+        return (elapsedDays.toFloat() / cycleDays.toFloat()).coerceIn(0f, 1f)
     }
 }
 
@@ -184,6 +227,7 @@ data class RenewalAlertItem(
     val warningDaysBefore: Int,
     val daysRemaining: Long,
     val amount: Double?,
+    val installmentCount: Int = 1,
 ) {
     val isOverdue: Boolean get() = daysRemaining < 0L
     val isDueToday: Boolean get() = daysRemaining == 0L

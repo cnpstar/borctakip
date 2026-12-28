@@ -156,11 +156,13 @@ fun AddSavingsAssetSheet(
             showDiscardDialog = true
         }
         Column(modifier = Modifier.fillMaxWidth()) {
+            SheetDeliberateDragHandle(onRequestDismiss = requestClose)
             Column(
                 modifier = Modifier
                     .weight(1f, fill = false)
+                    .preventSheetScrollDismiss()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 SheetLiveHeroHeader(

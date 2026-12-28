@@ -35,7 +35,7 @@ data class DebtEditRequest(
     val renewalWarningDaysBefore: Int = 0,
     val principalAmount: Double = 0.0,
     val monthlyInterestRate: Double = 0.0,
-    val includeKkdfBsmv: Boolean = true,
+    val includeKkdfBsmv: Boolean = false,
     val originalTermMonths: Int = 0,
     val priorPaidInstallments: Int = 0,
     val restructureMode: ScheduleRestructureMode = ScheduleRestructureMode.METADATA_ONLY,
@@ -91,7 +91,7 @@ object DebtRestructuringEngine {
             },
             principalAmount = roundTwoDecimals(request.principalAmount.coerceAtLeast(0.0)),
             monthlyInterestRate = cleanRate,
-            includeKkdfBsmv = request.includeKkdfBsmv,
+            includeKkdfBsmv = false,
             originalTermMonths = request.originalTermMonths.coerceAtLeast(0),
             priorPaidInstallments = request.priorPaidInstallments.coerceAtLeast(0),
         )
@@ -152,7 +152,7 @@ object DebtRestructuringEngine {
             amountInputMode = request.amountInputMode,
             count = targetCount,
             monthlyInterestRatePercent = cleanRate,
-            includeKkdfBsmv = request.includeKkdfBsmv,
+            includeKkdfBsmv = false,
         )
 
         val updatedPaid = preservedPaid.mapIndexed { idx, inst ->
@@ -241,7 +241,7 @@ object DebtRestructuringEngine {
                     monthlyInterestRatePercent = monthlyInterestRatePercent,
                     totalTermMonths = safeCount,
                     remainingTermMonths = safeCount,
-                    includeKkdfBsmv = includeKkdfBsmv,
+                    includeKkdfBsmv = false,
                 )
                 if (calc.remainingSchedule.size == safeCount) {
                     calc.remainingSchedule.map { roundTwoDecimals(it.payment) }

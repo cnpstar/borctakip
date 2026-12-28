@@ -490,16 +490,6 @@ fun DebtDetailScreen(
                                             containerColor = MaterialTheme.colorScheme.primaryContainer,
                                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                         )
-                                        StatusPill(
-                                            text = "Efektif ${InterestCalculator.formatPercent(costBreakdown.effectiveMonthlyRatePercent)}",
-                                            containerColor = vade.dueSoonContainer,
-                                            contentColor = vade.dueSoon,
-                                        )
-                                        StatusPill(
-                                            text = if (costBreakdown.includeKkdfBsmv) "KKDF+BSMV Dahil" else "Vergisiz",
-                                            containerColor = MaterialTheme.colorScheme.surface,
-                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
                                         if (costBreakdown.isCustomOrIrregularSchedule) {
                                             StatusPill(
                                                 text = "Özel / Kırık Vade",
@@ -509,7 +499,7 @@ fun DebtDetailScreen(
                                         }
                                     }
 
-                                    // 3-segment proportional bar: Principal / Net Interest / KKDF+BSMV Tax
+                                    // 2-segment proportional bar: Principal / Total Interest
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -519,7 +509,6 @@ fun DebtDetailScreen(
                                     ) {
                                         val pWeight = costBreakdown.principalFraction.coerceAtLeast(0.01f)
                                         val iWeight = costBreakdown.netInterestFraction
-                                        val tWeight = costBreakdown.taxFraction
                                         Box(
                                             modifier = Modifier
                                                 .weight(pWeight)
@@ -532,14 +521,6 @@ fun DebtDetailScreen(
                                                     .weight(iWeight)
                                                     .height(10.dp)
                                                     .background(vade.dueSoon),
-                                            )
-                                        }
-                                        if (tWeight > 0.005f) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(tWeight)
-                                                    .height(10.dp)
-                                                    .background(vade.overdue),
                                             )
                                         }
                                     }
@@ -561,9 +542,9 @@ fun DebtDetailScreen(
                                                 color = MaterialTheme.colorScheme.primary,
                                             )
                                         }
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Column(horizontalAlignment = Alignment.End) {
                                             Text(
-                                                text = "Net Faiz",
+                                                text = "Toplam Faiz",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
@@ -572,19 +553,6 @@ fun DebtDetailScreen(
                                                 style = AmountBodyStyle,
                                                 fontWeight = FontWeight.Bold,
                                                 color = vade.dueSoon,
-                                            )
-                                        }
-                                        Column(horizontalAlignment = Alignment.End) {
-                                            Text(
-                                                text = "KKDF + BSMV",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                            Text(
-                                                text = maskedCurrency(costBreakdown.totalTax, false),
-                                                style = AmountBodyStyle,
-                                                fontWeight = FontWeight.Bold,
-                                                color = vade.overdue,
                                             )
                                         }
                                     }
@@ -706,18 +674,6 @@ fun DebtDetailScreen(
                                         }
                                     }
                                 }
-                            }
-                        } else {
-                            OutlinedButton(
-                                onClick = { showEditRenewalDialog = true },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("detail_add_renewal_btn"),
-                                shape = MaterialTheme.shapes.medium,
-                            ) {
-                                Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Poliçe / Yenileme Uyarısı Ekle")
                             }
                         }
 
@@ -996,14 +952,10 @@ fun DebtDetailScreen(
                                 contentColor = badgeFg,
                             )
                             val amortRow = costBreakdown.installmentBreakdowns[inst.id]
-                            if (amortRow != null && (amortRow.netInterestPart > 0.0 || amortRow.totalTaxPart > 0.0)) {
+                            if (amortRow != null && amortRow.netInterestPart > 0.0) {
                                 Spacer(modifier = Modifier.height(3.dp))
                                 Text(
-                                    text = if (amortRow.totalTaxPart > 0.0) {
-                                        "Anapara ${maskedCurrency(amortRow.principalPart, false)} · Faiz ${maskedCurrency(amortRow.netInterestPart, false)} · Vergi ${maskedCurrency(amortRow.totalTaxPart, false)}"
-                                    } else {
-                                        "Anapara ${maskedCurrency(amortRow.principalPart, false)} · Faiz ${maskedCurrency(amortRow.netInterestPart, false)}"
-                                    },
+                                    text = "Anapara ${maskedCurrency(amortRow.principalPart, false)} · Faiz ${maskedCurrency(amortRow.netInterestPart, false)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1163,18 +1115,17 @@ fun DebtDetailScreen(
         EditDebtInterestDialog(
             initialPrincipal = debt.principalAmount,
             initialMonthlyRate = debt.monthlyInterestRate,
-            initialIncludeTax = debt.includeKkdfBsmv,
             initialOriginalTerm = if (debt.originalTermMonths > 0) debt.originalTermMonths else installments.size.coerceAtLeast(1),
             initialPriorPaid = debt.priorPaidInstallments,
             avgInstallmentAmount = avgInstallment,
             hasExisting = costBreakdown.hasInterestData,
             onDismiss = { showEditInterestDialog = false },
-            onSave = { principal, rate, includeTax, origTerm, priorPaid ->
-                onUpdateDebtInterest(debt.id, principal, rate, includeTax, origTerm, priorPaid)
+            onSave = { principal, rate, origTerm, priorPaid ->
+                onUpdateDebtInterest(debt.id, principal, rate, false, origTerm, priorPaid)
                 showEditInterestDialog = false
             },
             onClear = {
-                onUpdateDebtInterest(debt.id, 0.0, 0.0, debt.includeKkdfBsmv, installments.size, 0)
+                onUpdateDebtInterest(debt.id, 0.0, 0.0, false, installments.size, 0)
                 showEditInterestDialog = false
             },
         )
@@ -1185,13 +1136,12 @@ fun DebtDetailScreen(
 private fun EditDebtInterestDialog(
     initialPrincipal: Double,
     initialMonthlyRate: Double,
-    initialIncludeTax: Boolean,
     initialOriginalTerm: Int,
     initialPriorPaid: Int,
     avgInstallmentAmount: Double,
     hasExisting: Boolean,
     onDismiss: () -> Unit,
-    onSave: (Double, Double, Boolean, Int, Int) -> Unit,
+    onSave: (Double, Double, Int, Int) -> Unit,
     onClear: () -> Unit,
 ) {
     var principalText by remember {
@@ -1214,14 +1164,12 @@ private fun EditDebtInterestDialog(
     }
     var originalTermText by remember { mutableStateOf(initialOriginalTerm.coerceAtLeast(1).toString()) }
     var priorPaidText by remember { mutableStateOf(if (initialPriorPaid > 0) initialPriorPaid.toString() else "") }
-    var includeTax by remember { mutableStateOf(initialIncludeTax) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
 
     val parsedPrincipal = principalText.replace(",", ".").trim().toDoubleOrNull() ?: 0.0
     val parsedTerm = originalTermText.trim().toIntOrNull()?.coerceIn(1, 360) ?: initialOriginalTerm.coerceAtLeast(1)
     val parsedPrior = priorPaidText.trim().toIntOrNull()?.coerceIn(0, (parsedTerm - 1).coerceAtLeast(0)) ?: 0
     val parsedRate = rateText.replace(",", ".").trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-    val effRate = InterestCalculator.effectiveMonthlyRatePercent(parsedRate, includeTax)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1280,7 +1228,7 @@ private fun EditDebtInterestDialog(
                     supportingText = {
                         Text(
                             infoMessage ?: if (parsedRate > 0.0) {
-                                "Efektif aylık: ${InterestCalculator.formatPercent(effRate)}"
+                                "Aylık faiz: ${InterestCalculator.formatPercent(parsedRate)}"
                             } else {
                                 "Ana parayı girip taksitten otomatik hesaplatabilirsiniz."
                             }
@@ -1298,7 +1246,7 @@ private fun EditDebtInterestDialog(
                                 principalAmount = parsedPrincipal,
                                 monthlyInstallment = avgInstallmentAmount,
                                 totalTermMonths = parsedTerm,
-                                includeKkdfBsmv = includeTax,
+                                includeKkdfBsmv = false,
                             )
                             if (solved != null) {
                                 rateText = String.format(Locale.US, "%.2f", solved)
@@ -1315,42 +1263,6 @@ private fun EditDebtInterestDialog(
                     }
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable { includeTax = !includeTax }
-                        .testTag("edit_interest_tax_checkbox_row"),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(
-                        checked = includeTax,
-                        onCheckedChange = { includeTax = it },
-                        modifier = Modifier.testTag("edit_interest_tax_switch"),
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "KKDF + BSMV vergilerini ekle",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                AnimatedVisibility(visible = includeTax) {
-                    Surface(
-                        shape = MaterialTheme.shapes.small,
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = "KKDF (%15) + BSMV (%15) dahil · Efektif aylık: ${InterestCalculator.formatPercent(effRate)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(10.dp),
-                        )
-                    }
-                }
-
                 if (hasExisting) {
                     TextButton(
                         onClick = onClear,
@@ -1363,7 +1275,7 @@ private fun EditDebtInterestDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(parsedPrincipal, parsedRate, includeTax, parsedTerm, parsedPrior) },
+                onClick = { onSave(parsedPrincipal, parsedRate, parsedTerm, parsedPrior) },
                 modifier = Modifier.testTag("save_edit_interest_btn"),
             ) {
                 Text("Kaydet")

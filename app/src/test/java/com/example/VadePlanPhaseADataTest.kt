@@ -10,6 +10,7 @@ import com.example.data.StockPortfolioCalculator
 import com.example.data.local.ReminderPreferences
 import com.example.data.local.VadePlanDatabase
 import com.example.data.model.AnnualExpenseCategory
+import com.example.data.model.AnnualExpenseEntity
 import com.example.data.model.AnnualRecurrence
 import com.example.data.model.DebtCategory
 import com.example.data.model.ExchangeRateState
@@ -644,12 +645,15 @@ class VadePlanPhaseADataTest {
             sqlite.execSQL(
                 "INSERT INTO `debts` (`id`, `title`, `institution`, `category`, `planType`, `totalAmount`, `installmentCount`, `firstDueDateEpochDay`, `maturityDateEpochDay`, `reminderDaysBefore`, `isAutoPay`, `tags`, `notes`, `renewalPolicyType`, `renewalDateEpochDay`, `renewalWarningDaysBefore`, `principalAmount`, `monthlyInterestRate`, `includeKkdfBsmv`, `originalTermMonths`, `priorPaidInstallments`, `createdAtMillis`, `isArchived`) VALUES (42, 'Eski Kredi', 'Akbank', 'LOAN', 'SINGLE_DEADLINE', 15000.0, 1, 20500, 20500, 3, 0, '', '', '', NULL, 0, 15000.0, 0.0, 1, 1, 0, 1700000000000, 0)",
             )
+            sqlite.execSQL(
+                "INSERT INTO `annual_expenses` (`id`, `title`, `category`, `recurrence`, `amount`, `nextDueDateEpochDay`, `warningDaysBefore`, `tags`, `notes`, `createdAtMillis`) VALUES (7, 'Eski Trafik', 'TRAFFIC_INSURANCE', 'YEARLY', 8500.0, 20700, 14, 'arac', '', 1700000000000)",
+            )
             sqlite.version = 10
         }
 
-        // Step 2: Open Room v11 with ONLY MIGRATION_10_11 (no fallbackToDestructiveMigration!)
+        // Step 2: Open Room v12 with MIGRATION_10_11 + MIGRATION_11_12 (no fallbackToDestructiveMigration!)
         val migratedDb = Room.databaseBuilder(context, VadePlanDatabase::class.java, dbName)
-            .addMigrations(VadePlanDatabase.MIGRATION_10_11)
+            .addMigrations(VadePlanDatabase.MIGRATION_10_11, VadePlanDatabase.MIGRATION_11_12)
             .allowMainThreadQueries()
             .build()
 
@@ -659,6 +663,12 @@ class VadePlanPhaseADataTest {
             assertEquals(1, debts.size)
             assertEquals(42L, debts.first().debt.id)
             assertEquals("Eski Kredi", debts.first().debt.title)
+
+            val expenses = dao.getAllAnnualExpensesOnce()
+            assertEquals(1, expenses.size)
+            assertEquals(7L, expenses.first().id)
+            assertEquals(1, expenses.first().installmentCount)
+            assertEquals("", expenses.first().companyName)
 
             // Verify vault_items FK ON DELETE SET NULL
             val vId = dao.insertVaultItem(
@@ -687,6 +697,102 @@ class VadePlanPhaseADataTest {
             assertEquals(1, dao.getAllStockTransactionsOnce().size)
             dao.deleteStockPortfolioById(pId)
             assertTrue(dao.getAllStockTransactionsOnce().isEmpty())
+        } finally {
+            migratedDb.close()
+            dbFile.delete()
+        }
+    }
+
+    @Test
+    fun roomMigration_11_to_12_addsPolicyInstallmentCountAndCompanyName() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "migration_11_12_test.db"
+        val dbFile: File = context.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+        if (dbFile.exists()) dbFile.delete()
+
+        SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { sqlite ->
+            sqlite.execSQL(
+                "CREATE TABLE IF NOT EXISTS `debts` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `title` TEXT NOT NULL, `institution` TEXT NOT NULL, `category` TEXT NOT NULL, `planType` TEXT NOT NULL, `totalAmount` REAL NOT NULL, `installmentCount` INTEGER NOT NULL, `firstDueDateEpochDay` INTEGER NOT NULL, `maturityDateEpochDay` INTEGER NOT NULL, `reminderDaysBefore` INTEGER NOT NULL, `isAutoPay` INTEGER NOT NULL, `tags` TEXT NOT NULL, `notes` TEXT NOT NULL, `renewalPolicyType` TEXT NOT NULL, `renewalDateEpochDay` INTEGER, `renewalWarningDaysBefore` INTEGER NOT NULL, `principalAmount` REAL NOT NULL, `monthlyInterestRate` REAL NOT NULL, `includeKkdfBsmv` INTEGER NOT NULL, `originalTermMonths` INTEGER NOT NULL, `priorPaidInstallments` INTEGER NOT NULL, `createdAtMillis` INTEGER NOT NULL, `isArchived` INTEGER NOT NULL, `archivedAtEpochDay` INTEGER, `archivedUsdRate` REAL, `archivedEurRate` REAL, `archivedGoldGramRate` REAL, `archivedGoldQuarterRate` REAL)",
+            )
+            sqlite.execSQL(
+                "CREATE TABLE IF NOT EXISTS `installments` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `debtId` INTEGER NOT NULL, `installmentNumber` INTEGER NOT NULL, `totalInstallments` INTEGER NOT NULL, `amount` REAL NOT NULL, `dueDateEpochDay` INTEGER NOT NULL, `isPaid` INTEGER NOT NULL, `paidAtMillis` INTEGER, `isAmountPending` INTEGER NOT NULL, FOREIGN KEY(`debtId`) REFERENCES `debts`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+            )
+            sqlite.execSQL("CREATE INDEX IF NOT EXISTS `index_installments_debtId` ON `installments` (`debtId`)")
+            sqlite.execSQL("CREATE INDEX IF NOT EXISTS `index_installments_dueDateEpochDay` ON `installments` (`dueDateEpochDay`)")
+            sqlite.execSQL(
+                "CREATE TABLE IF NOT EXISTS `incomes` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `title` TEXT NOT NULL, `source` TEXT NOT NULL, `category` TEXT NOT NULL, `frequency` TEXT NOT NULL, `amount` REAL NOT NULL, `dateEpochDay` INTEGER NOT NULL, `isActive` INTEGER NOT NULL, `notes` TEXT NOT NULL, `createdAtMillis` INTEGER NOT NULL)",
+            )
+            sqlite.execSQL(
+                "CREATE TABLE IF NOT EXISTS `savings_goals` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `title` TEXT NOT NULL, `currency` TEXT NOT NULL, `targetAmount` REAL NOT NULL, `currentAmount` REAL NOT NULL, `targetDateEpochDay` INTEGER, `notes` TEXT NOT NULL, `createdAtMillis` INTEGER NOT NULL)",
+            )
+            sqlite.execSQL(
+                "CREATE TABLE IF NOT EXISTS `personal_ledger` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `personName` TEXT NOT NULL, `direction` TEXT NOT NULL, `currency` TEXT NOT NULL, `amount` REAL NOT NULL, `dueDateEpochDay` INTEGER, `isSettled` INTEGER NOT NULL, `notes` TEXT NOT NULL, `createdAtMillis` INTEGER NOT NULL)",
+            )
+            sqlite.execSQL(
+                "CREATE TABLE IF NOT EXISTS `annual_expenses` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `title` TEXT NOT NULL, `category` TEXT NOT NULL, `recurrence` TEXT NOT NULL, `amount` REAL NOT NULL, `nextDueDateEpochDay` INTEGER NOT NULL, `warningDaysBefore` INTEGER NOT NULL, `tags` TEXT NOT NULL, `notes` TEXT NOT NULL, `createdAtMillis` INTEGER NOT NULL)",
+            )
+            sqlite.execSQL(
+                "CREATE TABLE IF NOT EXISTS `ai_analysis_history` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `createdAtMillis` INTEGER NOT NULL, `focusKey` TEXT NOT NULL, `modelUsed` TEXT NOT NULL, `headline` TEXT NOT NULL, `riskLevel` TEXT NOT NULL, `reportJson` TEXT NOT NULL)",
+            )
+            sqlite.execSQL(
+                "CREATE TABLE IF NOT EXISTS `savings_assets` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `title` TEXT NOT NULL, `assetType` TEXT NOT NULL, `quantity` REAL NOT NULL, `purchaseUnitPriceTry` REAL, `customUnitPriceTry` REAL, `locationOrCustody` TEXT NOT NULL, `notes` TEXT NOT NULL, `createdAtMillis` INTEGER NOT NULL)",
+            )
+            sqlite.execSQL(
+                "CREATE TABLE IF NOT EXISTS `vault_items` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `title` TEXT NOT NULL, `category` TEXT NOT NULL, `institution` TEXT NOT NULL, `encryptedPrimaryValue` TEXT NOT NULL, `encryptedSecondaryValue` TEXT NOT NULL, `maskedPreview` TEXT NOT NULL, `encryptedNotes` TEXT NOT NULL, `linkedDebtId` INTEGER, `linkedAnnualExpenseId` INTEGER, `isFavorite` INTEGER NOT NULL, `createdAtMillis` INTEGER NOT NULL, `updatedAtMillis` INTEGER NOT NULL, FOREIGN KEY(`linkedDebtId`) REFERENCES `debts`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL , FOREIGN KEY(`linkedAnnualExpenseId`) REFERENCES `annual_expenses`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL )",
+            )
+            sqlite.execSQL("CREATE INDEX IF NOT EXISTS `index_vault_items_linkedDebtId` ON `vault_items` (`linkedDebtId`)")
+            sqlite.execSQL("CREATE INDEX IF NOT EXISTS `index_vault_items_linkedAnnualExpenseId` ON `vault_items` (`linkedAnnualExpenseId`)")
+            sqlite.execSQL("CREATE INDEX IF NOT EXISTS `index_vault_items_category` ON `vault_items` (`category`)")
+            sqlite.execSQL(
+                "CREATE TABLE IF NOT EXISTS `stock_portfolios` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `colorKey` TEXT NOT NULL, `description` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL, `createdAtMillis` INTEGER NOT NULL)",
+            )
+            sqlite.execSQL(
+                "CREATE TABLE IF NOT EXISTS `stock_transactions` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `portfolioId` INTEGER NOT NULL, `symbol` TEXT NOT NULL, `displayCode` TEXT NOT NULL, `companyName` TEXT NOT NULL, `market` TEXT NOT NULL, `currency` TEXT NOT NULL, `type` TEXT NOT NULL, `quantity` REAL NOT NULL, `unitPrice` REAL NOT NULL, `commission` REAL NOT NULL, `splitMultiplier` REAL NOT NULL, `dividendTotalNet` REAL NOT NULL, `dividendPerShare` REAL NOT NULL, `transactionDateEpochDay` INTEGER NOT NULL, `notes` TEXT NOT NULL, `createdAtMillis` INTEGER NOT NULL, FOREIGN KEY(`portfolioId`) REFERENCES `stock_portfolios`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+            )
+            sqlite.execSQL("CREATE INDEX IF NOT EXISTS `index_stock_transactions_portfolioId` ON `stock_transactions` (`portfolioId`)")
+            sqlite.execSQL("CREATE INDEX IF NOT EXISTS `index_stock_transactions_portfolioId_symbol` ON `stock_transactions` (`portfolioId`, `symbol`)")
+            sqlite.execSQL("CREATE INDEX IF NOT EXISTS `index_stock_transactions_transactionDateEpochDay` ON `stock_transactions` (`transactionDateEpochDay`)")
+            sqlite.execSQL(
+                "CREATE TABLE IF NOT EXISTS `stock_quote_cache` (`symbol` TEXT NOT NULL, `displayCode` TEXT NOT NULL, `companyName` TEXT NOT NULL, `market` TEXT NOT NULL, `currency` TEXT NOT NULL, `regularMarketPrice` REAL NOT NULL, `previousClose` REAL NOT NULL, `changePercent` REAL NOT NULL, `lastUpdatedMillis` INTEGER NOT NULL, `dailyHistoryJson` TEXT NOT NULL, `splitEventsJson` TEXT NOT NULL, `isManualOverride` INTEGER NOT NULL, PRIMARY KEY(`symbol`))",
+            )
+            sqlite.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)")
+            sqlite.execSQL("INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '0c90850fe77cb7270bacaaf346008820')")
+            sqlite.execSQL(
+                "INSERT INTO `annual_expenses` (`id`, `title`, `category`, `recurrence`, `amount`, `nextDueDateEpochDay`, `warningDaysBefore`, `tags`, `notes`, `createdAtMillis`) VALUES (11, 'Kasko Poliçesi', 'KASKO', 'YEARLY', 18000.0, 20800, 30, 'arac', 'Eski kayıt', 1700000000000)",
+            )
+            sqlite.version = 11
+        }
+
+        val migratedDb = Room.databaseBuilder(context, VadePlanDatabase::class.java, dbName)
+            .addMigrations(VadePlanDatabase.MIGRATION_11_12)
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            val dao = migratedDb.vadePlanDao()
+            val list = dao.getAllAnnualExpensesOnce()
+            assertEquals(1, list.size)
+            assertEquals("Kasko Poliçesi", list.first().title)
+            assertEquals(18000.0, list.first().amount, 0.001)
+            assertEquals(1, list.first().installmentCount)
+            assertEquals("", list.first().companyName)
+
+            val newId = dao.insertAnnualExpense(
+                AnnualExpenseEntity(
+                    title = "Yeni DASK",
+                    category = AnnualExpenseCategory.DASK,
+                    recurrence = AnnualRecurrence.YEARLY,
+                    amount = 2400.0,
+                    nextDueDateEpochDay = 20900L,
+                    warningDaysBefore = 60,
+                    installmentCount = 4,
+                    companyName = "Anadolu Sigorta",
+                )
+            )
+            val saved = dao.getAllAnnualExpensesOnce().first { it.id == newId }
+            assertEquals(4, saved.installmentCount)
+            assertEquals("Anadolu Sigorta", saved.companyName)
         } finally {
             migratedDb.close()
             dbFile.delete()

@@ -73,7 +73,6 @@ import com.example.data.model.CustomTagColor
 import com.example.data.model.DebtCategory
 import com.example.data.model.FontScaleOption
 import com.example.data.model.HomeWidgetId
-import com.example.data.model.KkdfDefaultMode
 import com.example.data.model.ModuleVisibility
 import com.example.data.model.NotificationChannelPrefs
 import com.example.data.model.PrivacyMaskStyle
@@ -110,7 +109,7 @@ enum class SettingsSection(
     ),
     FINANCE_RULES(
         titleTr = "Finansal Kurallar & Etiketler",
-        subtitleTr = "Maaş dönemi, DTI eşikleri, KKDF, özel etiketler ve favori kurumlar",
+        subtitleTr = "Maaş dönemi, DTI eşikleri, özel etiketler ve favori kurumlar",
         icon = Icons.Filled.AccountBalance,
     ),
     NOTIFICATIONS(
@@ -154,7 +153,6 @@ data class SettingsCallbacks(
     val onUpdateDtiThresholds: (Int, Int) -> Unit,
     val onSelectDefaultSimulatorStrategy: (PayoffStrategy) -> Unit,
     val onSelectDefaultDebtCategory: (DebtCategory) -> Unit,
-    val onSelectKkdfDefaultMode: (KkdfDefaultMode) -> Unit,
     val onAddCustomTag: (String, CustomTagColor) -> Unit,
     val onDeleteCustomTag: (String) -> Unit,
     val onAddFavoriteInstitution: (String) -> Unit,
@@ -216,7 +214,7 @@ private val SETTINGS_SEARCH_INDEX = listOf(
     SettingsSearchEntry("Başlangıç Rehberi & Demo Modu", "Karşılama turunu tekrar izle veya örnek portföyü yükle/kaldır", SettingsSection.HOME_MODULES, "demo ornek portfoy rehber tanitim baslangic"),
     SettingsSearchEntry("Aylık Dönem & Maaş Günü Döngüsü", "Takvim ayı 1'i veya maaş gününe göre bütçe", SettingsSection.FINANCE_RULES, "maas gunu dongu aylik donem butce takvim"),
     SettingsSearchEntry("Borç / Gelir (DTI) Uyarı Eşikleri", "Kişisel uyarı ve kritik oran eşikleri", SettingsSection.FINANCE_RULES, "dti borc gelir orani esik uyari saglik"),
-    SettingsSearchEntry("Varsayılan Simülatör & Yeni Borç Ayarları", "Çığ/Kartopu stratejisi, kategori, KKDF+BSMV", SettingsSection.FINANCE_RULES, "simulator cig kartopu kkdf bsmv kategori varsayilan"),
+    SettingsSearchEntry("Varsayılan Simülatör & Yeni Borç Ayarları", "Çığ/Kartopu stratejisi, varsayılan kategori", SettingsSection.FINANCE_RULES, "simulator cig kartopu kategori varsayilan"),
     SettingsSearchEntry("Özel Renkli Etiketler & Favori Bankalar", "Hızlı seçim etiket ve banka listesini düzenle", SettingsSection.FINANCE_RULES, "etiket tag renk banka kurum favori"),
     SettingsSearchEntry("Bildirim Kanalları & Hatırlatma Saati", "Yaklaşan, geciken, poliçe, ekstre, haftalık özet", SettingsSection.NOTIFICATIONS, "bildirim kanal hatirlatma saat haftalik ozet police ekstre"),
     SettingsSearchEntry("Sessiz Saatler (Gece Erteleme)", "Belirlenen saatlerde bildirimleri otomatik ertele", SettingsSection.NOTIFICATIONS, "sessiz saat gece rahatsiz etme ertele"),

@@ -174,21 +174,25 @@ fun AddEditVaultItemSheet(
     ModalBottomSheet(
         onDismissRequest = requestClose,
         sheetState = sheetState,
+        dragHandle = null,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
         BackHandler(enabled = hasUnsavedChanges) {
             showDiscardDialog = true
         }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 6.dp)
-                .testTag("add_edit_vault_sheet"),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            SheetDeliberateDragHandle(onRequestDismiss = requestClose)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .preventSheetScrollDismiss()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 6.dp)
+                    .testTag("add_edit_vault_sheet"),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             Text(
                 text = if (isEditing) "Kasa Kaydını Düzenle" else "Kasaya Finansal Bilgi Ekle",
                 style = MaterialTheme.typography.titleLarge,
@@ -555,6 +559,7 @@ fun AddEditVaultItemSheet(
             }
 
             Spacer(modifier = Modifier.height(10.dp))
+            }
         }
     }
 

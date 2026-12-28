@@ -132,7 +132,6 @@ fun EditDebtSheet(
     }
     var principalText by remember(debt.id) { mutableStateOf(initialPrincipalText) }
     var monthlyRateText by remember(debt.id) { mutableStateOf(initialRateText) }
-    var includeKkdfBsmv by remember(debt.id) { mutableStateOf(debt.includeKkdfBsmv) }
     var originalTermText by remember(debt.id) { mutableStateOf(initialOriginalTermText) }
     var priorPaidText by remember(debt.id) { mutableStateOf(initialPriorPaidText) }
 
@@ -178,7 +177,6 @@ fun EditDebtSheet(
         scheduleFirstDueEpochDay,
         parsedPrincipal,
         parsedMonthlyRate,
-        includeKkdfBsmv,
         parsedOriginalTerm,
         parsedPriorPaid,
     ) {
@@ -198,7 +196,7 @@ fun EditDebtSheet(
                 renewalWarningDaysBefore = debt.renewalWarningDaysBefore,
                 principalAmount = parsedPrincipal,
                 monthlyInterestRate = parsedMonthlyRate,
-                includeKkdfBsmv = includeKkdfBsmv,
+                includeKkdfBsmv = false,
                 originalTermMonths = parsedOriginalTerm,
                 priorPaidInstallments = parsedPriorPaid,
                 restructureMode = activeMode,
@@ -226,7 +224,6 @@ fun EditDebtSheet(
         notes != debt.notes ||
         principalText != initialPrincipalText ||
         monthlyRateText != initialRateText ||
-        includeKkdfBsmv != debt.includeKkdfBsmv ||
         originalTermText != initialOriginalTermText ||
         priorPaidText != initialPriorPaidText ||
         updateSchedule
@@ -255,11 +252,13 @@ fun EditDebtSheet(
             showDiscardDialog = true
         }
         Column(modifier = Modifier.fillMaxWidth()) {
+            SheetDeliberateDragHandle(onRequestDismiss = requestClose)
             Column(
                 modifier = Modifier
                     .weight(1f, fill = false)
+                    .preventSheetScrollDismiss()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 SheetLiveHeroHeader(
@@ -505,22 +504,6 @@ fun EditDebtSheet(
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "KKDF + BSMV (%30 vergi) dahil et",
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Switch(
-                                checked = includeKkdfBsmv,
-                                onCheckedChange = { includeKkdfBsmv = it },
                             )
                         }
                     }
@@ -893,7 +876,7 @@ fun EditDebtSheet(
                             renewalWarningDaysBefore = debt.renewalWarningDaysBefore,
                             principalAmount = parsedPrincipal,
                             monthlyInterestRate = parsedMonthlyRate,
-                            includeKkdfBsmv = includeKkdfBsmv,
+                            includeKkdfBsmv = false,
                             originalTermMonths = parsedOriginalTerm,
                             priorPaidInstallments = parsedPriorPaid,
                             restructureMode = activeMode,

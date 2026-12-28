@@ -97,64 +97,68 @@ fun FinancialLabSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = null,
         containerColor = MaterialTheme.colorScheme.background,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .imePadding()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+        Column(modifier = Modifier.fillMaxWidth()) {
+            SheetDeliberateDragHandle(onRequestDismiss = onDismiss)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .navigationBarsPadding()
+                    .preventSheetScrollDismiss()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                // Header
                 Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer),
-                        contentAlignment = Alignment.Center,
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Science,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Science,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "Finansal Laboratuvar",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Refinansman, kart asgari ödeme ve erken kapatma simülasyonu",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-                    Column {
-                        Text(
-                            text = "Finansal Laboratuvar",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "KKDF (%15) + BSMV (%15) dahil gerçek simülasyon",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("financial_lab_close_btn"),
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = "Kapat")
                     }
                 }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.testTag("financial_lab_close_btn"),
-                ) {
-                    Icon(Icons.Filled.Close, contentDescription = "Kapat")
-                }
-            }
 
             // Tab chips
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -192,6 +196,7 @@ fun FinancialLabSheet(
                     )
                     FinancialLabTab.EARLY_PAYOFF -> EarlyPayoffLabContent(debts = nonArchivedDebts)
                 }
+            }
             }
         }
     }
@@ -241,7 +246,6 @@ private fun RefinanceLabContent(debts: List<DebtWithInstallments>) {
     var newRateText by rememberSaveable { mutableStateOf("2,89") }
     var newMonthsText by rememberSaveable { mutableStateOf("18") }
     var fileFeeText by rememberSaveable { mutableStateOf("1000") }
-    var includeTax by rememberSaveable { mutableStateOf(true) }
 
     val principal = DateUtils.parseTurkishDouble(principalText) ?: 0.0
     val currentMonths = (currentMonthsText.trim().toIntOrNull() ?: 0).coerceIn(0, 360)
@@ -250,7 +254,7 @@ private fun RefinanceLabContent(debts: List<DebtWithInstallments>) {
     val newMonths = (newMonthsText.trim().toIntOrNull() ?: currentMonths).coerceIn(0, 360)
     val fileFee = (DateUtils.parseTurkishDouble(fileFeeText) ?: 0.0).coerceAtLeast(0.0)
 
-    val result = remember(principal, currentMonths, currentRate, newRate, newMonths, fileFee, includeTax) {
+    val result = remember(principal, currentMonths, currentRate, newRate, newMonths, fileFee) {
         if (principal > 0.0 && currentMonths > 0 && newMonths > 0) {
             FinancialLabEngine.evaluateRefinancing(
                 remainingPrincipalTry = principal,
@@ -259,7 +263,7 @@ private fun RefinanceLabContent(debts: List<DebtWithInstallments>) {
                 newMonthlyRatePercent = newRate,
                 newTermMonths = newMonths,
                 fileFeeTry = fileFee,
-                includeKkdfBsmv = includeTax,
+                includeKkdfBsmv = false,
             )
         } else {
             null
@@ -281,7 +285,6 @@ private fun RefinanceLabContent(debts: List<DebtWithInstallments>) {
                 } else {
                     "3,99"
                 }
-                includeTax = dwi.debt.includeKkdfBsmv
             },
         )
 
@@ -329,8 +332,6 @@ private fun RefinanceLabContent(debts: List<DebtWithInstallments>) {
                 modifier = Modifier.weight(1f),
             )
         }
-
-        KkdfSwitchRow(checked = includeTax, onCheckedChange = { includeTax = it })
 
         if (result != null) {
             val accentColor = if (result.isProfitable) vade.paid else vade.overdue
@@ -384,7 +385,7 @@ private fun RefinanceLabContent(debts: List<DebtWithInstallments>) {
                 )
             }
         }
-        KkdfTransparencyNote(includeTax = includeTax)
+        LabInfoNote()
     }
 }
 
@@ -395,7 +396,6 @@ private fun CardTrapLabContent(debts: List<DebtWithInstallments>) {
     var balanceText by rememberSaveable { mutableStateOf("40000") }
     var rateText by rememberSaveable { mutableStateOf("4,25") }
     var customRatioText by rememberSaveable { mutableStateOf("") }
-    var includeTax by rememberSaveable { mutableStateOf(true) }
 
     val balance = DateUtils.parseTurkishDouble(balanceText) ?: 0.0
     val rate = DateUtils.parseTurkishDecimal(rateText) ?: 4.25
@@ -405,13 +405,13 @@ private fun CardTrapLabContent(debts: List<DebtWithInstallments>) {
         DateUtils.parseTurkishDecimal(customRatioText)?.coerceIn(5.0, 100.0)
     }
 
-    val result = remember(balance, rate, customRatio, includeTax) {
+    val result = remember(balance, rate, customRatio) {
         if (balance > 0.0) {
             FinancialLabEngine.simulateMinimumPaymentTrap(
                 balanceTry = balance,
                 monthlyContractRatePercent = rate,
                 minimumRatioPercent = customRatio,
-                includeKkdfBsmv = includeTax,
+                includeKkdfBsmv = false,
             )
         } else {
             null
@@ -428,7 +428,6 @@ private fun CardTrapLabContent(debts: List<DebtWithInstallments>) {
                 if (dwi.debt.monthlyInterestRate > 0.0) {
                     rateText = formatPlainRate(dwi.debt.monthlyInterestRate)
                 }
-                includeTax = dwi.debt.includeKkdfBsmv
             },
         )
 
@@ -442,7 +441,7 @@ private fun CardTrapLabContent(debts: List<DebtWithInstallments>) {
             LabNumberField(
                 value = rateText,
                 onValueChange = { rateText = it },
-                label = "Akdi Faiz (%/ay)",
+                label = "Aylık Faiz (%/ay)",
                 modifier = Modifier.weight(0.8f),
             )
         }
@@ -452,7 +451,6 @@ private fun CardTrapLabContent(debts: List<DebtWithInstallments>) {
             label = "Asgari Oran % (boş = BDDK: <50B %20, ≥50B %40)",
             modifier = Modifier.fillMaxWidth(),
         )
-        KkdfSwitchRow(checked = includeTax, onCheckedChange = { includeTax = it })
 
         if (result != null) {
             val years = result.monthsToPayOff / 12
@@ -491,7 +489,7 @@ private fun CardTrapLabContent(debts: List<DebtWithInstallments>) {
                         value = maskedCurrency(result.firstMonthMinimumPayment, showDecimals = false),
                     )
                     MetricBlock(
-                        label = "Faiz + Vergi Yükü",
+                        label = "Toplam Faiz Yükü",
                         value = maskedCurrency(result.totalInterestAndTaxTry, showDecimals = false),
                         valueColor = vade.overdue,
                         alignment = Alignment.End,
@@ -512,7 +510,7 @@ private fun CardTrapLabContent(debts: List<DebtWithInstallments>) {
                 )
             }
         }
-        KkdfTransparencyNote(includeTax = includeTax)
+        LabInfoNote()
     }
 }
 
@@ -524,21 +522,20 @@ private fun EarlyPayoffLabContent(debts: List<DebtWithInstallments>) {
     var monthsText by rememberSaveable { mutableStateOf("24") }
     var rateText by rememberSaveable { mutableStateOf("3,49") }
     var lumpSumText by rememberSaveable { mutableStateOf("25000") }
-    var includeTax by rememberSaveable { mutableStateOf(true) }
 
     val principal = DateUtils.parseTurkishDouble(principalText) ?: 0.0
     val months = (monthsText.trim().toIntOrNull() ?: 0).coerceIn(0, 360)
     val rate = DateUtils.parseTurkishDecimal(rateText) ?: 0.0
     val lumpSum = (DateUtils.parseTurkishDouble(lumpSumText) ?: 0.0).coerceAtLeast(0.0)
 
-    val result = remember(principal, months, rate, lumpSum, includeTax) {
+    val result = remember(principal, months, rate, lumpSum) {
         if (principal > 0.0 && months > 0) {
             FinancialLabEngine.evaluateEarlyLumpSum(
                 remainingPrincipalTry = principal,
                 remainingMonths = months,
                 monthlyRatePercent = rate,
                 extraLumpSumTry = lumpSum,
-                includeKkdfBsmv = includeTax,
+                includeKkdfBsmv = false,
             )
         } else {
             null
@@ -556,7 +553,6 @@ private fun EarlyPayoffLabContent(debts: List<DebtWithInstallments>) {
                 if (dwi.debt.monthlyInterestRate > 0.0) {
                     rateText = formatPlainRate(dwi.debt.monthlyInterestRate)
                 }
-                includeTax = dwi.debt.includeKkdfBsmv
             },
         )
 
@@ -590,8 +586,6 @@ private fun EarlyPayoffLabContent(debts: List<DebtWithInstallments>) {
             )
         }
 
-        KkdfSwitchRow(checked = includeTax, onCheckedChange = { includeTax = it })
-
         if (result != null) {
             val maxInt = maxOf(result.baselineInterestAndTax, result.acceleratedInterestAndTax, 1.0)
             Column(
@@ -619,7 +613,7 @@ private fun EarlyPayoffLabContent(debts: List<DebtWithInstallments>) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     MetricBlock(
-                        label = "Faiz + Vergi Tasarrufu",
+                        label = "Faiz Tasarrufu",
                         value = maskedCurrency(result.interestAndTaxSaved, showDecimals = false),
                         valueColor = vade.paid,
                     )
@@ -631,20 +625,20 @@ private fun EarlyPayoffLabContent(debts: List<DebtWithInstallments>) {
                 }
 
                 ComparisonBar(
-                    label = "Mevcut Faiz + Vergi",
+                    label = "Mevcut Toplam Faiz",
                     amountText = maskedCurrency(result.baselineInterestAndTax, showDecimals = false),
                     fraction = (result.baselineInterestAndTax / maxInt).toFloat(),
                     barColor = MaterialTheme.colorScheme.outline,
                 )
                 ComparisonBar(
-                    label = "Peşin Sonrası Faiz + Vergi",
+                    label = "Peşin Sonrası Faiz",
                     amountText = maskedCurrency(result.acceleratedInterestAndTax, showDecimals = false),
                     fraction = (result.acceleratedInterestAndTax / maxInt).toFloat(),
                     barColor = vade.paid,
                 )
             }
         }
-        KkdfTransparencyNote(includeTax = includeTax)
+        LabInfoNote()
     }
 }
 
@@ -664,36 +658,6 @@ private fun LabNumberField(
         singleLine = true,
         modifier = modifier,
     )
-}
-
-@Composable
-private fun KkdfSwitchRow(
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "KKDF (%15) + BSMV (%15) Dahil",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = "Bireysel kredi ve kart faizine 1.30x vergi çarpanı uygular",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
 }
 
 @Composable
@@ -797,7 +761,7 @@ private fun ComparisonBar(
 }
 
 @Composable
-private fun KkdfTransparencyNote(includeTax: Boolean) {
+private fun LabInfoNote() {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -814,11 +778,7 @@ private fun KkdfTransparencyNote(includeTax: Boolean) {
             modifier = Modifier.size(16.dp),
         )
         Text(
-            text = if (includeTax) {
-                "Bilgi: Hesaplamalara Türkiye bireysel tüketici kredisi/kart vergi oranı (%15 KKDF + %15 BSMV = 1.30x) dahildir. Sonuçlar bilgilendirme amaçlıdır."
-            } else {
-                "Bilgi: Vergisiz (saf akdi faiz) gösteriliyor. Bireysel kredilerde gerçek maliyet için KKDF+BSMV anahtarını açık tutun."
-            },
+            text = "Bilgi: Hesaplamalar girdiğiniz aylık faiz oranı üzerinden yapılır ve bilgilendirme amaçlıdır.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

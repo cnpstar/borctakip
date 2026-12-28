@@ -53,7 +53,6 @@ import com.example.data.model.BiometricRelockTimeout
 import com.example.data.model.CustomTagItem
 import com.example.data.model.FontScaleOption
 import com.example.data.model.HomeWidgetConfig
-import com.example.data.model.KkdfDefaultMode
 import com.example.data.model.ModuleVisibility
 import com.example.data.model.NotificationChannelPrefs
 import com.example.data.model.PersonalizationPreferences
@@ -240,9 +239,6 @@ class DebtRepository(
     suspend fun setDefaultDebtCategory(category: DebtCategory) =
         reminderPreferences.setDefaultDebtCategory(category)
 
-    suspend fun setKkdfDefaultMode(mode: KkdfDefaultMode) =
-        reminderPreferences.setKkdfDefaultMode(mode)
-
     suspend fun setCustomTags(tags: List<CustomTagItem>) =
         reminderPreferences.setCustomTags(tags)
 
@@ -380,7 +376,7 @@ class DebtRepository(
         renewalWarningDaysBefore: Int = 0,
         principalAmount: Double = 0.0,
         monthlyInterestRate: Double = 0.0,
-        includeKkdfBsmv: Boolean = InterestCalculator.defaultIncludeKkdfBsmv(category),
+        includeKkdfBsmv: Boolean = false,
         originalTermMonths: Int = 0,
         priorPaidInstallments: Int = 0,
         creditCardStatementMode: CreditCardStatementMode = CreditCardStatementMode.PENDING_STATEMENT,
@@ -458,7 +454,7 @@ class DebtRepository(
                             monthlyInterestRatePercent = cleanRate,
                             totalTermMonths = safeOriginalTerm,
                             remainingTermMonths = count,
-                            includeKkdfBsmv = includeKkdfBsmv,
+                            includeKkdfBsmv = false,
                         )
                         perInstallmentAmount = loanCalc.monthlyInstallment
                         totalDebtAmount = roundTwoDecimals(loanCalc.remainingRepayment)
@@ -512,7 +508,7 @@ class DebtRepository(
             },
             principalAmount = storedPrincipal,
             monthlyInterestRate = cleanRate,
-            includeKkdfBsmv = includeKkdfBsmv,
+            includeKkdfBsmv = false,
             originalTermMonths = safeOriginalTerm,
             priorPaidInstallments = safePriorPaid,
         )
@@ -526,7 +522,7 @@ class DebtRepository(
                 monthlyInterestRatePercent = cleanRate,
                 totalTermMonths = safeOriginalTerm,
                 remainingTermMonths = count,
-                includeKkdfBsmv = includeKkdfBsmv,
+                includeKkdfBsmv = false,
             ).remainingSchedule
         } else {
             emptyList()
@@ -794,7 +790,7 @@ class DebtRepository(
             debtId = debtId,
             principalAmount = roundTwoDecimals(principalAmount.coerceAtLeast(0.0)),
             monthlyInterestRate = monthlyInterestRate.coerceAtLeast(0.0),
-            includeKkdfBsmv = includeKkdfBsmv,
+            includeKkdfBsmv = false,
             originalTermMonths = originalTermMonths.coerceAtLeast(0),
             priorPaidInstallments = priorPaidInstallments.coerceAtLeast(0),
         )
@@ -956,7 +952,7 @@ class DebtRepository(
         dao.deletePersonalLedgerById(entryId)
     }
 
-    // Annual / Periodic Expenses CRUD
+    // Annual / Periodic Expenses & Insurance Policies CRUD
     suspend fun addAnnualExpense(
         title: String,
         category: AnnualExpenseCategory,
@@ -966,6 +962,8 @@ class DebtRepository(
         warningDaysBefore: Int,
         tags: List<String>,
         notes: String,
+        installmentCount: Int = 1,
+        companyName: String = "",
     ): Long {
         return dao.insertAnnualExpense(
             AnnualExpenseEntity(
@@ -977,6 +975,8 @@ class DebtRepository(
                 warningDaysBefore = if (warningDaysBefore > 0) warningDaysBefore else category.legalRenewalWindowDays,
                 tags = TagUtils.serializeTags(tags),
                 notes = notes.trim(),
+                installmentCount = installmentCount.coerceIn(1, 24),
+                companyName = companyName.trim(),
             )
         )
     }
@@ -991,6 +991,8 @@ class DebtRepository(
         warningDaysBefore: Int,
         tags: List<String>,
         notes: String,
+        installmentCount: Int = existing.safeInstallmentCount,
+        companyName: String = existing.companyName,
     ) {
         dao.updateAnnualExpense(
             existing.copy(
@@ -1002,8 +1004,32 @@ class DebtRepository(
                 warningDaysBefore = if (warningDaysBefore > 0) warningDaysBefore else category.legalRenewalWindowDays,
                 tags = TagUtils.serializeTags(tags),
                 notes = notes.trim(),
+                installmentCount = installmentCount.coerceIn(1, 24),
+                companyName = companyName.trim(),
             )
         )
+    }
+
+    suspend fun renewAnnualExpense(
+        existing: AnnualExpenseEntity,
+        newDueDateEpochDay: Long,
+        newAmount: Double,
+        newInstallmentCount: Int,
+        newCompanyName: String = existing.companyName,
+    ): AnnualExpenseEntity {
+        dao.updateAnnualExpense(
+            existing.copy(
+                nextDueDateEpochDay = newDueDateEpochDay,
+                amount = roundTwoDecimals(newAmount),
+                installmentCount = newInstallmentCount.coerceIn(1, 24),
+                companyName = newCompanyName.trim(),
+            )
+        )
+        return existing
+    }
+
+    suspend fun restoreAnnualExpenseSnapshot(previous: AnnualExpenseEntity) {
+        dao.updateAnnualExpense(previous)
     }
 
     suspend fun markAnnualExpensePaidAndAdvance(expense: AnnualExpenseEntity): Long {

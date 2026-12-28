@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.data.model.AnnualExpenseCategory
 import com.example.data.model.DebtCategory
 import com.example.data.model.IncomeCategory
 import com.example.data.model.IncomeFrequency
@@ -11,6 +12,7 @@ enum class SmartEntryKind {
     DEBT,
     INCOME,
     PERSONAL_LEDGER,
+    POLICY,
 }
 
 data class SmartParsedEntry(
@@ -28,6 +30,7 @@ data class SmartParsedEntry(
     val incomeFrequency: IncomeFrequency = IncomeFrequency.ONE_TIME,
     val ledgerDirection: LedgerDirection = LedgerDirection.PAYABLE,
     val personName: String = "",
+    val policyCategory: AnnualExpenseCategory = AnnualExpenseCategory.OTHER,
     val confidenceNoteTr: String = "",
 )
 
@@ -197,6 +200,35 @@ object SmartDebtParser {
         val institution = detectBank(folded)
 
         // 6. Recurring / cue flags
+        val policyCategory = when {
+            containsAnyWord(folded, listOf("dask", "deprem sigortasi")) -> AnnualExpenseCategory.DASK
+            containsAnyWord(folded, listOf("kasko")) -> AnnualExpenseCategory.KASKO
+            containsAnyWord(folded, listOf("trafik sigortasi", "trafik policesi", "trafik")) -> AnnualExpenseCategory.TRAFFIC_INSURANCE
+            containsAnyWord(folded, listOf("yangin sigortasi", "konut sigortasi", "yangin policesi", "yangin")) -> AnnualExpenseCategory.HOME_FIRE_INSURANCE
+            else -> null
+        }
+        if (policyCategory != null) {
+            val policyDue = if (hasExplicitDueDate) dueDateEpochDay else DateUtils.addMonths(todayEpochDay, 12)
+            val noteParts = mutableListOf(
+                policyCategory.shortTitleTr,
+                if (installmentCount > 1) "$installmentCount taksit" else "Peşin",
+                "Kanuni uyarı: ${policyCategory.legalRenewalWindowDays}g önce",
+            )
+            if (hasExplicitDueDate) {
+                noteParts.add("Bitiş: ${DateUtils.formatDateDayMonth(policyDue)}")
+            }
+            return SmartParsedEntry(
+                kind = SmartEntryKind.POLICY,
+                title = policyCategory.titleTr,
+                institution = institution,
+                amount = amount,
+                installmentCount = installmentCount.coerceIn(1, 24),
+                dueDateEpochDay = policyDue,
+                policyCategory = policyCategory,
+                confidenceNoteTr = noteParts.joinToString(" • "),
+            )
+        }
+
         val hasRecurringCue = containsAnyWord(
             folded,
             listOf("her ay", "aylik", "abonelik", "duzenli", "otomatik odeme"),
@@ -315,8 +347,6 @@ object SmartDebtParser {
             else -> PlanType.SINGLE_DEADLINE
         }
 
-        val includeKkdfBsmv = InterestCalculator.defaultIncludeKkdfBsmv(debtCategory)
-
         val title = buildDebtTitle(
             institution = institution,
             debtCategory = debtCategory,
@@ -334,7 +364,7 @@ object SmartDebtParser {
         }
         if (monthlyInterestRate > 0.0) {
             val formattedRate = InterestCalculator.formatPercent(monthlyInterestRate)
-            noteParts.add(if (includeKkdfBsmv) "$formattedRate faiz (KKDF+BSMV)" else "$formattedRate faiz")
+            noteParts.add("$formattedRate faiz")
         }
         if (hasExplicitDueDate) {
             noteParts.add("Vade: ${DateUtils.formatDateDayMonth(dueDateEpochDay)}")
@@ -349,7 +379,7 @@ object SmartDebtParser {
             planType = planType,
             installmentCount = if (planType == PlanType.INSTALLMENT) installmentCount else 1,
             monthlyInterestRate = monthlyInterestRate,
-            includeKkdfBsmv = includeKkdfBsmv,
+            includeKkdfBsmv = false,
             dueDateEpochDay = dueDateEpochDay,
             confidenceNoteTr = noteParts.joinToString(" • "),
         )

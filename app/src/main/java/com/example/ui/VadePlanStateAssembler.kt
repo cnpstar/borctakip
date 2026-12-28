@@ -95,6 +95,7 @@ internal data class LightFilterSlice(
     val selectedTag: String?,
     val scheduleFilter: ScheduleStatusFilter,
     val scheduleSelectedDayEpoch: Long?,
+    val policyCategoryFilter: AnnualExpenseCategory? = null,
 )
 
 internal data class HeavyAnalyticsSnapshot(
@@ -294,6 +295,7 @@ internal object VadePlanStateAssembler {
                             warningDaysBefore = exp.effectiveWarningDays,
                             daysRemaining = exp.nextDueDateEpochDay - today,
                             amount = exp.amount,
+                            installmentCount = exp.safeInstallmentCount,
                         ),
                     )
                 }
@@ -539,6 +541,18 @@ internal object VadePlanStateAssembler {
             statusOk && queryOk
         }
 
+        val filteredAnnualExpenses = bundle.annualExpenses.filter { exp ->
+            val catOk = light.policyCategoryFilter == null || exp.category == light.policyCategoryFilter
+            val queryOk = query.isBlank() ||
+                exp.title.lowercase().contains(query) ||
+                exp.companyName.lowercase().contains(query) ||
+                exp.category.titleTr.lowercase().contains(query) ||
+                exp.category.shortTitleTr.lowercase().contains(query) ||
+                exp.tags.lowercase().contains(query) ||
+                exp.notes.lowercase().contains(query)
+            catOk && queryOk
+        }.sortedBy { it.nextDueDateEpochDay }
+
         val statusFilteredSchedule = when (light.scheduleFilter) {
             ScheduleStatusFilter.ALL -> heavy.monthScheduleAll
             ScheduleStatusFilter.PENDING -> heavy.monthScheduleAll.filter {
@@ -578,6 +592,8 @@ internal object VadePlanStateAssembler {
             ledgerReceivableTotalTry = heavy.ledgerReceivableTry,
             ledgerPayableTotalTry = heavy.ledgerPayableTry,
             annualExpenses = bundle.annualExpenses,
+            filteredAnnualExpenses = filteredAnnualExpenses,
+            selectedPolicyCategoryFilter = light.policyCategoryFilter,
             activeRenewalAlerts = heavy.activeRenewalAlerts,
             annualYearlyTotal = heavy.annualYearlyTotal,
             annualMonthlyReserveTotal = heavy.annualMonthlyReserveTotal,
@@ -851,9 +867,7 @@ internal object VadePlanStateAssembler {
                 val unpaid = dwi.installments.filter { !it.isPaid }
                 val avgMonthly = if (unpaid.isNotEmpty()) dwi.remainingTotal / unpaid.size else dwi.remainingTotal
                 val rateInfo = if (d.hasInterestRate) {
-                    val eff = InterestCalculator.effectiveMonthlyRateForDebt(d)
-                    val taxLabel = if (d.includeKkdfBsmv) "KKDF+BSMV dahil" else "vergisiz"
-                    "Aylık Faiz: ${InterestCalculator.formatPercent(d.monthlyInterestRate)} (Efektif: ${InterestCalculator.formatPercent(eff)}, $taxLabel)"
+                    "Aylık Faiz: ${InterestCalculator.formatPercent(d.monthlyInterestRate)}"
                 } else {
                     "Faiz oranı girilmemiş"
                 }

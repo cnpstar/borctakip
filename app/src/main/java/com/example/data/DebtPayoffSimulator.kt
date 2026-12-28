@@ -13,7 +13,7 @@ enum class PayoffStrategy(
 ) {
     AVALANCHE(
         titleTr = "Çığ (Yüksek Faiz Önce)",
-        descTr = "Önce efektif aylık faiz+vergi oranı en yüksek borcu kapatır; toplam faiz maliyetini en aza indirir.",
+        descTr = "Önce aylık faiz oranı en yüksek borcu kapatır; toplam faiz maliyetini en aza indirir.",
     ),
     SNOWBALL(
         titleTr = "Kartopu (Küçükten Büyüğe)",

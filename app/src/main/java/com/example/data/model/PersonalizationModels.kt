@@ -160,17 +160,6 @@ enum class BillingCycleMode(val labelTr: String, val subtitleTr: String) {
     }
 }
 
-enum class KkdfDefaultMode(val labelTr: String, val subtitleTr: String) {
-    AUTO_BY_CATEGORY("Kategoriye Göre", "Kredi/KMH/Kartta açık, abonelikte kapalı"),
-    ALWAYS_ON("Her Zaman Açık", "Yeni borçlarda %15 KKDF + %15 BSMV açık başlar"),
-    ALWAYS_OFF("Her Zaman Kapalı", "Yeni borçlarda vergi hesabı kapalı başlar");
-
-    companion object {
-        fun fromNameSafe(name: String): KkdfDefaultMode =
-            entries.firstOrNull { it.name == name } ?: AUTO_BY_CATEGORY
-    }
-}
-
 enum class CustomTagColor(
     val key: String,
     val labelTr: String,
@@ -353,7 +342,6 @@ data class PersonalizationPreferences(
     val dtiCriticalPercent: Int = 60,
     val defaultSimulatorStrategy: PayoffStrategy = PayoffStrategy.AVALANCHE,
     val defaultDebtCategory: DebtCategory = DebtCategory.LOAN,
-    val kkdfDefaultMode: KkdfDefaultMode = KkdfDefaultMode.AUTO_BY_CATEGORY,
     val customTags: List<CustomTagItem> = emptyList(),
     val favoriteInstitutions: List<String> = DEFAULT_FAVORITE_INSTITUTIONS,
 
@@ -392,13 +380,6 @@ data class PersonalizationPreferences(
             HomeWidgetId.POLICY_RENEWALS -> moduleVisibility.showAnnualExpenses
             else -> true
         }
-    }
-
-    fun resolveKkdfForCategory(category: DebtCategory): Boolean = when (kkdfDefaultMode) {
-        KkdfDefaultMode.AUTO_BY_CATEGORY ->
-            com.example.data.InterestCalculator.defaultIncludeKkdfBsmv(category)
-        KkdfDefaultMode.ALWAYS_ON -> true
-        KkdfDefaultMode.ALWAYS_OFF -> false
     }
 
     fun customTagColorOrNull(tagName: String): CustomTagColor? {
@@ -440,7 +421,6 @@ data class PersonalizationPreferences(
         put("dtiCriticalPercent", dtiCriticalPercent)
         put("defaultSimulatorStrategy", defaultSimulatorStrategy.name)
         put("defaultDebtCategory", defaultDebtCategory.name)
-        put("kkdfDefaultMode", kkdfDefaultMode.name)
         put("customTags", serializeCustomTags(customTags))
         put("favoriteInstitutions", JSONArray().apply { favoriteInstitutions.forEach { put(it) } })
 
@@ -605,9 +585,6 @@ data class PersonalizationPreferences(
                 defaultSimulatorStrategy = strategy,
                 defaultDebtCategory = DebtCategory.fromNameSafe(
                     obj.optString("defaultDebtCategory", DebtCategory.LOAN.name),
-                ),
-                kkdfDefaultMode = KkdfDefaultMode.fromNameSafe(
-                    obj.optString("kkdfDefaultMode", KkdfDefaultMode.AUTO_BY_CATEGORY.name),
                 ),
                 customTags = parseCustomTags(obj.optJSONArray("customTags")),
                 favoriteInstitutions = institutions,

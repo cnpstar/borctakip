@@ -55,7 +55,6 @@ import com.example.data.PayoffStrategy
 import com.example.data.model.BillingCycleMode
 import com.example.data.model.CustomTagColor
 import com.example.data.model.DebtCategory
-import com.example.data.model.KkdfDefaultMode
 import com.example.ui.VadePlanUiState
 import com.example.ui.theme.LocalVadeColors
 import com.example.ui.theme.LocalVadeSpacing
@@ -262,25 +261,6 @@ fun SettingsFinanceRulesSection(
                             onClick = { callbacks.onSelectDefaultDebtCategory(cat) },
                             label = { Text(cat.shortTitleTr) },
                             modifier = Modifier.testTag("settings_default_cat_${cat.name.lowercase(Locale.US)}"),
-                        )
-                    }
-                }
-
-                Text(
-                    text = "KKDF + BSMV (%30 Vergi) Varsayılanı",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    KkdfDefaultMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = pers.kkdfDefaultMode == mode,
-                            onClick = { callbacks.onSelectKkdfDefaultMode(mode) },
-                            label = { Text(mode.labelTr) },
-                            modifier = Modifier.testTag("settings_kkdf_${mode.name.lowercase(Locale.US)}"),
                         )
                     }
                 }

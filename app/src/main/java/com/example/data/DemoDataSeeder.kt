@@ -25,7 +25,7 @@ object DemoDataSeeder {
         clear(repository)
         val today = DateUtils.todayEpochDay()
 
-        // 1. Active installment bank loan (with KKDF+BSMV)
+        // 1. Active installment bank loan
         repository.createDebtWithSchedule(
             title = "Garanti BBVA İhtiyaç Kredisi",
             institution = "Garanti BBVA",
@@ -41,7 +41,7 @@ object DemoDataSeeder {
             notes = "$DEMO_MARKER 12 ay vadeli ihtiyaç kredisi (4 taksit ödendi).",
             principalAmount = 60_000.0,
             monthlyInterestRate = 3.49,
-            includeKkdfBsmv = true,
+            includeKkdfBsmv = false,
             originalTermMonths = 12,
             priorPaidInstallments = 4,
         )
@@ -61,7 +61,7 @@ object DemoDataSeeder {
             tags = listOf("Ev"),
             notes = "$DEMO_MARKER Bu ayın kesilen ekstresi.",
             monthlyInterestRate = 4.25,
-            includeKkdfBsmv = true,
+            includeKkdfBsmv = false,
             creditCardStatementMode = CreditCardStatementMode.CURRENT_KNOWN,
         )
 
@@ -81,7 +81,7 @@ object DemoDataSeeder {
             notes = "$DEMO_MARKER Erken kapatılıp arşivlenen örnek kredi.",
             principalAmount = 20_000.0,
             monthlyInterestRate = 2.89,
-            includeKkdfBsmv = true,
+            includeKkdfBsmv = false,
             originalTermMonths = 3,
             priorPaidInstallments = 0,
         )
@@ -161,16 +161,54 @@ object DemoDataSeeder {
             notes = "$DEMO_MARKER Örnek THYAO alış işlemi.",
         )
 
-        // 8. Annual traffic insurance policy
+        // 8. Insurance policies (Trafik, Kasko, DASK, Konut/Yangın)
         repository.addAnnualExpense(
             title = "Zorunlu Trafik Sigortası",
             category = AnnualExpenseCategory.TRAFFIC_INSURANCE,
             recurrence = AnnualRecurrence.YEARLY,
             amount = 11_400.0,
-            nextDueDateEpochDay = today + 25L,
+            nextDueDateEpochDay = today + 12L,
             warningDaysBefore = 14,
             tags = listOf("Araba"),
             notes = "$DEMO_MARKER Yıllık araç trafik poliçesi yenileme takibi.",
+            installmentCount = 3,
+            companyName = "Anadolu Sigorta",
+        )
+        repository.addAnnualExpense(
+            title = "Kasko Sigortası",
+            category = AnnualExpenseCategory.KASKO,
+            recurrence = AnnualRecurrence.YEARLY,
+            amount = 18_600.0,
+            nextDueDateEpochDay = today + 26L,
+            warningDaysBefore = 30,
+            tags = listOf("Araba"),
+            notes = "$DEMO_MARKER Genişletilmiş kasko poliçesi.",
+            installmentCount = 6,
+            companyName = "Allianz",
+        )
+        repository.addAnnualExpense(
+            title = "DASK (Zorunlu Deprem)",
+            category = AnnualExpenseCategory.DASK,
+            recurrence = AnnualRecurrence.YEARLY,
+            amount = 2_150.0,
+            nextDueDateEpochDay = today + 52L,
+            warningDaysBefore = 60,
+            tags = listOf("Ev"),
+            notes = "$DEMO_MARKER Ev zorunlu deprem sigortası.",
+            installmentCount = 1,
+            companyName = "DASK",
+        )
+        repository.addAnnualExpense(
+            title = "Konut / Yangın Sigortası",
+            category = AnnualExpenseCategory.HOME_FIRE_INSURANCE,
+            recurrence = AnnualRecurrence.YEARLY,
+            amount = 4_800.0,
+            nextDueDateEpochDay = today + 140L,
+            warningDaysBefore = 30,
+            tags = listOf("Ev"),
+            notes = "$DEMO_MARKER Konut ve yangın paket sigortası.",
+            installmentCount = 4,
+            companyName = "Türkiye Sigorta",
         )
 
         // 9. Emergency fund savings goal

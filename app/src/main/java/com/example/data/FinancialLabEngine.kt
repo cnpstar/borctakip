@@ -47,7 +47,7 @@ object FinancialLabEngine {
         newMonthlyRatePercent: Double,
         newTermMonths: Int = remainingMonths,
         fileFeeTry: Double = 0.0,
-        includeKkdfBsmv: Boolean = true,
+        @Suppress("UNUSED_PARAMETER") includeKkdfBsmv: Boolean = false,
     ): RefinanceAnalysis {
         val safePrincipal = remainingPrincipalTry.coerceAtLeast(0.0)
         val safeCurrentMonths = remainingMonths.coerceIn(1, 360)
@@ -61,14 +61,14 @@ object FinancialLabEngine {
             monthlyInterestRatePercent = safeCurrentRate,
             totalTermMonths = safeCurrentMonths,
             remainingTermMonths = safeCurrentMonths,
-            includeKkdfBsmv = includeKkdfBsmv,
+            includeKkdfBsmv = false,
         )
         val newLoan = InterestCalculator.calculateForwardLoan(
             principalAmount = safePrincipal,
             monthlyInterestRatePercent = safeNewRate,
             totalTermMonths = safeNewMonths,
             remainingTermMonths = safeNewMonths,
-            includeKkdfBsmv = includeKkdfBsmv,
+            includeKkdfBsmv = false,
         )
 
         val currentTotal = round2(currentLoan.totalRepaymentAllTerms)
@@ -115,7 +115,7 @@ object FinancialLabEngine {
         balanceTry: Double,
         monthlyContractRatePercent: Double = 4.25,
         minimumRatioPercent: Double? = null,
-        includeKkdfBsmv: Boolean = true,
+        @Suppress("UNUSED_PARAMETER") includeKkdfBsmv: Boolean = false,
         minPaymentFloorTry: Double = 200.0,
         maxMonths: Int = 240,
     ): CardMinimumTrapResult {
@@ -140,8 +140,7 @@ object FinancialLabEngine {
         }
 
         val safeRatePct = monthlyContractRatePercent.coerceAtLeast(0.0)
-        val taxMult = if (includeKkdfBsmv) 1.30 else 1.0
-        val effectiveRate = (safeRatePct / 100.0) * taxMult
+        val effectiveRate = safeRatePct / 100.0
         val ratio = safeRatioPct / 100.0
         val safeFloor = minPaymentFloorTry.coerceAtLeast(1.0)
         val safeMaxMonths = maxMonths.coerceIn(1, 600)
@@ -196,7 +195,7 @@ object FinancialLabEngine {
         remainingMonths: Int,
         monthlyRatePercent: Double,
         extraLumpSumTry: Double,
-        includeKkdfBsmv: Boolean = true,
+        @Suppress("UNUSED_PARAMETER") includeKkdfBsmv: Boolean = false,
     ): EarlyPayoffResult {
         val safePrincipal = remainingPrincipalTry.coerceAtLeast(0.0)
         val safeMonths = remainingMonths.coerceIn(1, 360)
@@ -208,7 +207,7 @@ object FinancialLabEngine {
             monthlyInterestRatePercent = safeRatePct,
             totalTermMonths = safeMonths,
             remainingTermMonths = safeMonths,
-            includeKkdfBsmv = includeKkdfBsmv,
+            includeKkdfBsmv = false,
         )
         val baselineInterestAndTax = round2(baseline.totalCostAllTerms)
 
@@ -230,10 +229,10 @@ object FinancialLabEngine {
             monthlyInterestRatePercent = safeRatePct,
             totalTermMonths = safeMonths,
             remainingTermMonths = safeMonths,
-            includeKkdfBsmv = includeKkdfBsmv,
+            includeKkdfBsmv = false,
         )
 
-        val effRate = InterestCalculator.effectiveMonthlyRatePercent(safeRatePct, includeKkdfBsmv) / 100.0
+        val effRate = safeRatePct / 100.0
         val fixedMonthlyPayment = baseline.monthlyInstallment
         var balance = reducedPrincipal
         var acceleratedMonths = 0

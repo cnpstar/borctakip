@@ -127,9 +127,11 @@ fun HomeScreen(
     onAddIncomeWithCategory: (IncomeCategory) -> Unit,
     onOpenIncomesSection: () -> Unit,
     onOpenGoalsSection: () -> Unit,
+    onOpenPoliciesSection: () -> Unit = {},
     onEditPayday: () -> Unit,
     onViewReports: () -> Unit,
     onQuickAddAsset: () -> Unit = {},
+    onQuickAddPolicy: () -> Unit = {},
     onQuickAddPerson: () -> Unit = {},
     onOpenVault: () -> Unit = {},
     onSnoozeInstallment: (InstallmentWithDebt) -> Unit = {},
@@ -182,11 +184,11 @@ fun HomeScreen(
                                 alerts = uiState.activeRenewalAlerts,
                                 onOpenAlert = { alert ->
                                     when (alert.source) {
-                                        RenewalAlertSource.ANNUAL_EXPENSE -> onOpenGoalsSection()
+                                        RenewalAlertSource.ANNUAL_EXPENSE -> onOpenPoliciesSection()
                                         RenewalAlertSource.DEBT_POLICY -> onOpenDebtDetail(alert.sourceId)
                                     }
                                 },
-                                onOpenGoals = onOpenGoalsSection,
+                                onOpenGoals = onOpenPoliciesSection,
                             )
                         }
                     }
@@ -230,6 +232,7 @@ fun HomeScreen(
                             onAddDebt = { onAddDebtWithCategory(uiState.personalization.defaultDebtCategory) },
                             onAddIncome = { onAddIncomeWithCategory(IncomeCategory.SALARY) },
                             onAddAsset = onQuickAddAsset,
+                            onAddPolicy = onQuickAddPolicy,
                             onAddPerson = onQuickAddPerson,
                             onOpenVault = onOpenVault,
                         )
@@ -1534,6 +1537,7 @@ private fun HomeQuickActionsCard(
     onAddDebt: () -> Unit,
     onAddIncome: () -> Unit,
     onAddAsset: () -> Unit,
+    onAddPolicy: () -> Unit,
     onAddPerson: () -> Unit,
     onOpenVault: () -> Unit,
 ) {
@@ -1602,6 +1606,17 @@ private fun HomeQuickActionsCard(
                     modifier = Modifier
                         .width(68.dp)
                         .testTag("quick_action_asset"),
+                )
+            }
+            if (modules.showAnnualExpenses) {
+                QuickActionTile(
+                    label = "Sigorta",
+                    icon = Icons.Filled.VerifiedUser,
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    onClick = onAddPolicy,
+                    modifier = Modifier
+                        .width(68.dp)
+                        .testTag("quick_action_policy"),
                 )
             }
             if (modules.showVault) {
