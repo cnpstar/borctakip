@@ -6,6 +6,7 @@ import com.example.data.DebtEditRequest
 import com.example.data.DebtRestructuringEngine
 import com.example.data.DemoDataSeeder
 import com.example.data.InterestCalculator
+import com.example.data.MoneyMath
 import com.example.data.local.DaoArchiveTransition
 import com.example.data.local.GeminiPreferences
 import com.example.data.local.GeminiRiskProfile
@@ -20,6 +21,7 @@ import com.example.data.model.AppIconStyle
 import com.example.data.model.AppThemeMode
 import com.example.data.model.CachedExchangeRates
 import com.example.data.model.CreditCardStatementMode
+import com.example.data.model.CustomInstallmentDraft
 import com.example.data.model.DebtCategory
 import com.example.data.model.DebtEntity
 import com.example.data.model.DebtWithInstallments
@@ -29,6 +31,7 @@ import com.example.data.model.GoalCurrency
 import com.example.data.model.IncomeCategory
 import com.example.data.model.IncomeEntity
 import com.example.data.model.IncomeFrequency
+import com.example.data.model.InstallmentEditPatch
 import com.example.data.model.InstallmentEntity
 import com.example.data.model.LedgerCurrency
 import com.example.data.model.LedgerDirection
@@ -381,11 +384,23 @@ class DebtRepository(
         originalTermMonths: Int = 0,
         priorPaidInstallments: Int = 0,
         creditCardStatementMode: CreditCardStatementMode = CreditCardStatementMode.PENDING_STATEMENT,
+        customInstallments: List<CustomInstallmentDraft> = emptyList(),
     ): Long {
-        val count = when (planType) {
-            PlanType.SINGLE_DEADLINE -> 1
-            PlanType.MONTHLY_RECURRING -> 1
-            PlanType.INSTALLMENT -> installmentCount.coerceIn(1, 240)
+        val sanitizedCustom = if (planType == PlanType.INSTALLMENT && customInstallments.isNotEmpty()) {
+            customInstallments.take(240).map { draft ->
+                CustomInstallmentDraft(
+                    amount = MoneyMath.round2Double(MoneyMath.nonNegative(draft.amount)),
+                    dueDateEpochDay = draft.dueDateEpochDay,
+                )
+            }
+        } else {
+            emptyList()
+        }
+        val count = when {
+            sanitizedCustom.isNotEmpty() -> sanitizedCustom.size.coerceIn(1, 240)
+            planType == PlanType.SINGLE_DEADLINE -> 1
+            planType == PlanType.MONTHLY_RECURRING -> 1
+            else -> installmentCount.coerceIn(1, 240)
         }
         val cleanRate = if (category == DebtCategory.SUBSCRIPTION_BILL) 0.0 else monthlyInterestRate.coerceAtLeast(0.0)
         val safeOriginalTerm = when {
@@ -407,6 +422,14 @@ class DebtRepository(
         val storedPrincipal: Double
 
         when {
+            sanitizedCustom.isNotEmpty() -> {
+                val customSumBd = sanitizedCustom.fold(MoneyMath.ZERO) { acc, item ->
+                    MoneyMath.add(acc, MoneyMath.bd(item.amount))
+                }
+                totalDebtAmount = MoneyMath.round2Double(customSumBd)
+                perInstallmentAmount = MoneyMath.round2Double(MoneyMath.div(customSumBd, MoneyMath.bd(count)))
+                storedPrincipal = roundTwoDecimals(principalAmount.coerceAtLeast(0.0))
+            }
             isPendingCreditCard && creditCardStatementMode == CreditCardStatementMode.PENDING_STATEMENT -> {
                 perInstallmentAmount = 0.0
                 totalDebtAmount = 0.0
@@ -446,7 +469,8 @@ class DebtRepository(
                         totalDebtAmount = roundTwoDecimals(perInstallmentAmount * count)
                         storedPrincipal = roundTwoDecimals(principalAmount.coerceAtLeast(0.0))
                     }
-                    AmountInputMode.TOTAL_DEBT -> {
+                    AmountInputMode.TOTAL_DEBT,
+                    AmountInputMode.CUSTOM_SCHEDULE -> {
                         totalDebtAmount = roundTwoDecimals(amountValue)
                         perInstallmentAmount = roundTwoDecimals(totalDebtAmount / count)
                         storedPrincipal = roundTwoDecimals(principalAmount.coerceAtLeast(0.0))
@@ -455,7 +479,16 @@ class DebtRepository(
             }
         }
 
-        val maturityEpochDay = DateUtils.addMonths(firstDueDateEpochDay, count - 1)
+        val effectiveFirstDueEpochDay = if (sanitizedCustom.isNotEmpty()) {
+            sanitizedCustom.minOf { it.dueDateEpochDay }
+        } else {
+            firstDueDateEpochDay
+        }
+        val maturityEpochDay = if (sanitizedCustom.isNotEmpty()) {
+            sanitizedCustom.maxOf { it.dueDateEpochDay }
+        } else {
+            DateUtils.addMonths(firstDueDateEpochDay, count - 1)
+        }
         val hasRenewal = renewalDateEpochDay != null && renewalCategory != null
         val debt = DebtEntity(
             title = title.trim(),
@@ -464,7 +497,7 @@ class DebtRepository(
             planType = planType,
             totalAmount = totalDebtAmount,
             installmentCount = count,
-            firstDueDateEpochDay = firstDueDateEpochDay,
+            firstDueDateEpochDay = effectiveFirstDueEpochDay,
             maturityDateEpochDay = maturityEpochDay,
             reminderDaysBefore = reminderDaysBefore.coerceIn(0, 14),
             isAutoPay = isAutoPay,
@@ -484,7 +517,8 @@ class DebtRepository(
             priorPaidInstallments = safePriorPaid,
         )
 
-        val forwardSchedule = if (planType == PlanType.INSTALLMENT &&
+        val forwardSchedule = if (sanitizedCustom.isEmpty() &&
+            planType == PlanType.INSTALLMENT &&
             amountInputMode == AmountInputMode.PRINCIPAL_WITH_INTEREST
         ) {
             InterestCalculator.calculateForwardLoan(
@@ -499,35 +533,50 @@ class DebtRepository(
         }
 
         return dao.insertDebtWithInstallments(debt) { generatedDebtId ->
-            (0 until count).map { idx ->
-                val isLast = idx == count - 1
-                val pending = when {
-                    isPendingCreditCard && creditCardStatementMode == CreditCardStatementMode.PENDING_STATEMENT -> true
-                    isPendingCreditCard && creditCardStatementMode == CreditCardStatementMode.CURRENT_KNOWN -> idx > 0
-                    else -> false
+            if (sanitizedCustom.isNotEmpty()) {
+                sanitizedCustom.mapIndexed { idx, draft ->
+                    InstallmentEntity(
+                        debtId = generatedDebtId,
+                        installmentNumber = idx + 1,
+                        totalInstallments = count,
+                        amount = draft.amount,
+                        dueDateEpochDay = draft.dueDateEpochDay,
+                        isPaid = false,
+                        paidAtMillis = null,
+                        isAmountPending = false,
+                    )
                 }
-                val amt = when {
-                    pending -> 0.0
-                    isPendingCreditCard && creditCardStatementMode == CreditCardStatementMode.CURRENT_KNOWN -> perInstallmentAmount
-                    forwardSchedule.isNotEmpty() -> forwardSchedule.getOrNull(idx)?.payment ?: perInstallmentAmount
-                    planType == PlanType.INSTALLMENT &&
-                        amountInputMode == AmountInputMode.TOTAL_DEBT &&
-                        isLast -> {
-                        val assignedSoFar = perInstallmentAmount * (count - 1)
-                        roundTwoDecimals((totalDebtAmount - assignedSoFar).coerceAtLeast(0.01))
+            } else {
+                (0 until count).map { idx ->
+                    val isLast = idx == count - 1
+                    val pending = when {
+                        isPendingCreditCard && creditCardStatementMode == CreditCardStatementMode.PENDING_STATEMENT -> true
+                        isPendingCreditCard && creditCardStatementMode == CreditCardStatementMode.CURRENT_KNOWN -> idx > 0
+                        else -> false
                     }
-                    else -> perInstallmentAmount
+                    val amt = when {
+                        pending -> 0.0
+                        isPendingCreditCard && creditCardStatementMode == CreditCardStatementMode.CURRENT_KNOWN -> perInstallmentAmount
+                        forwardSchedule.isNotEmpty() -> forwardSchedule.getOrNull(idx)?.payment ?: perInstallmentAmount
+                        planType == PlanType.INSTALLMENT &&
+                            (amountInputMode == AmountInputMode.TOTAL_DEBT || amountInputMode == AmountInputMode.CUSTOM_SCHEDULE) &&
+                            isLast -> {
+                            val assignedSoFar = perInstallmentAmount * (count - 1)
+                            roundTwoDecimals((totalDebtAmount - assignedSoFar).coerceAtLeast(0.01))
+                        }
+                        else -> perInstallmentAmount
+                    }
+                    InstallmentEntity(
+                        debtId = generatedDebtId,
+                        installmentNumber = idx + 1,
+                        totalInstallments = count,
+                        amount = amt,
+                        dueDateEpochDay = DateUtils.addMonths(firstDueDateEpochDay, idx),
+                        isPaid = false,
+                        paidAtMillis = null,
+                        isAmountPending = pending,
+                    )
                 }
-                InstallmentEntity(
-                    debtId = generatedDebtId,
-                    installmentNumber = idx + 1,
-                    totalInstallments = count,
-                    amount = amt,
-                    dueDateEpochDay = DateUtils.addMonths(firstDueDateEpochDay, idx),
-                    isPaid = false,
-                    paidAtMillis = null,
-                    isAmountPending = pending,
-                )
             }
         }
     }
@@ -606,6 +655,11 @@ class DebtRepository(
         )
         return result.toOutcome()
     }
+
+    suspend fun updateInstallmentsBatch(
+        debtId: Long,
+        patches: List<InstallmentEditPatch>,
+    ): Boolean = dao.updateInstallmentsBatchTransaction(debtId, patches)
 
     private fun DaoArchiveTransition.toOutcome(): InstallmentToggleOutcome = when (transitionCode) {
         DaoArchiveTransition.CODE_AUTO_ARCHIVED ->

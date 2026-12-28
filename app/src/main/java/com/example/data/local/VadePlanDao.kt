@@ -7,12 +7,14 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
 import com.example.data.DateUtils
+import com.example.data.MoneyMath
 import com.example.data.model.AiAnalysisHistoryEntity
 import com.example.data.model.AnnualExpenseEntity
 import com.example.data.model.DebtCategory
 import com.example.data.model.DebtEntity
 import com.example.data.model.DebtWithInstallments
 import com.example.data.model.IncomeEntity
+import com.example.data.model.InstallmentEditPatch
 import com.example.data.model.InstallmentEntity
 import com.example.data.model.PersonalLedgerEntity
 import com.example.data.model.PlanType
@@ -410,6 +412,43 @@ interface VadePlanDao {
         } else {
             DaoArchiveTransition()
         }
+    }
+
+    @Transaction
+    suspend fun updateInstallmentsBatchTransaction(
+        debtId: Long,
+        patches: List<InstallmentEditPatch>,
+    ): Boolean {
+        if (patches.isEmpty()) return false
+        val existingInstallments = getInstallmentsForDebtOnce(debtId)
+        if (existingInstallments.isEmpty()) return false
+        val validIds = existingInstallments.map { it.id }.toSet()
+        var updatedAny = false
+        for (patch in patches) {
+            if (patch.installmentId in validIds) {
+                updateInstallmentAmountAndDate(
+                    installmentId = patch.installmentId,
+                    amount = MoneyMath.round2Double(MoneyMath.nonNegative(patch.amount)),
+                    dueDateEpochDay = patch.dueDateEpochDay,
+                    isAmountPending = patch.isAmountPending,
+                )
+                updatedAny = true
+            }
+        }
+        if (!updatedAny) return false
+        val allForDebt = getInstallmentsForDebtOnce(debtId)
+        if (allForDebt.isNotEmpty()) {
+            val totalBd = allForDebt.fold(MoneyMath.ZERO) { acc, inst ->
+                MoneyMath.add(acc, MoneyMath.bd(inst.amount))
+            }
+            updateDebtSummaryDatesAndTotal(
+                debtId = debtId,
+                totalAmount = MoneyMath.round2Double(totalBd),
+                firstDueDateEpochDay = allForDebt.minOf { it.dueDateEpochDay },
+                maturityDateEpochDay = allForDebt.maxOf { it.dueDateEpochDay },
+            )
+        }
+        return true
     }
 
     @Query("SELECT * FROM incomes ORDER BY isActive DESC, createdAtMillis DESC")

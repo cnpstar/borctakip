@@ -90,7 +90,26 @@ enum class AmountInputMode(val titleTr: String) {
     PRINCIPAL_WITH_INTEREST("Ana Paradan"),
     PER_INSTALLMENT("Hazır Taksit"),
     TOTAL_DEBT("Toplam Tutar"),
+    CUSTOM_SCHEDULE("Özel Plan"),
 }
+
+/**
+ * In-memory draft for a single custom or deferred (broken-period) installment during debt creation.
+ */
+data class CustomInstallmentDraft(
+    val amount: Double,
+    val dueDateEpochDay: Long,
+)
+
+/**
+ * In-memory patch for atomic bulk installment editing on an existing debt.
+ */
+data class InstallmentEditPatch(
+    val installmentId: Long,
+    val amount: Double,
+    val dueDateEpochDay: Long,
+    val isAmountPending: Boolean = false,
+)
 
 @Entity(tableName = "debts")
 data class DebtEntity(

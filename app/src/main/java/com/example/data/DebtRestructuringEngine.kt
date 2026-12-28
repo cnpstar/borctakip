@@ -252,7 +252,8 @@ object DebtRestructuringEngine {
             AmountInputMode.PER_INSTALLMENT -> {
                 List(safeCount) { safeAmount }
             }
-            AmountInputMode.TOTAL_DEBT -> {
+            AmountInputMode.TOTAL_DEBT,
+            AmountInputMode.CUSTOM_SCHEDULE -> {
                 val basePerInstallment = roundTwoDecimals(safeAmount / safeCount)
                 val assignedSoFar = roundTwoDecimals(basePerInstallment * (safeCount - 1))
                 val lastInstallment = roundTwoDecimals((safeAmount - assignedSoFar).coerceAtLeast(0.0))

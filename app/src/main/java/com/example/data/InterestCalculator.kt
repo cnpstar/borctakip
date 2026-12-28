@@ -72,6 +72,8 @@ data class DebtCostBreakdown(
     val originalTermMonths: Int,
     val priorPaidInstallments: Int,
     val installmentBreakdowns: Map<Long, AmortizationRow>,
+    val isCustomOrIrregularSchedule: Boolean = false,
+    val firstInstallmentDelta: Double = 0.0,
 ) {
     val totalTax: Double get() = MoneyMath.round2Double(MoneyMath.add(MoneyMath.bd(kkdfTotal), MoneyMath.bd(bsmvTotal)))
     val totalInterestAndTax: Double get() = MoneyMath.round2Double(MoneyMath.add(MoneyMath.bd(netInterestTotal), MoneyMath.bd(totalTax)))
@@ -299,6 +301,294 @@ object InterestCalculator {
         return MoneyMath.round2Double(nominalPct.max(MoneyMath.ZERO))
     }
 
+    /**
+     * BigDecimal NPV/IRR bisection solver for arbitrary or broken-period (kırık vade) installment schedules.
+     * Given principal P and the actual payment vector [PMT_1, ..., PMT_n], finds the nominal monthly
+     * interest rate (%) accounting for optional KKDF + BSMV.
+     *
+     * Special banking accuracy: When the 1st installment is higher than a uniform tail [PMT_2..PMT_n]
+     * (classic Turkish KMH / loan deferred-first-installment broken period), solving from the uniform
+     * regular payment recovers the exact contractual nominal monthly rate (e.g., 3.00% on 84,000 TL / 3m),
+     * while returning the effective IRR for fully irregular schedules.
+     */
+    fun solveMonthlyInterestRateFromSchedule(
+        principalAmount: Double,
+        installmentAmounts: List<Double>,
+        includeKkdfBsmv: Boolean = true,
+    ): Double? {
+        val cleanAmounts = installmentAmounts.filter { it > 0.0 }
+        if (principalAmount <= 0.0 || cleanAmounts.isEmpty()) return null
+        val principal = MoneyMath.bd(principalAmount)
+        val totalRepaid = cleanAmounts.fold(MoneyMath.ZERO) { acc, amt -> MoneyMath.add(acc, MoneyMath.bd(amt)) }
+        if (totalRepaid <= MoneyMath.add(principal, SOLVER_TOLERANCE)) {
+            return 0.0
+        }
+        val effRate = solveEffectiveMonthlyIrr(principal, cleanAmounts.map { MoneyMath.bd(it) })
+        val taxMult = taxMultiplierBd(includeKkdfBsmv)
+        val nominalPct = MoneyMath.mul(MoneyMath.div(effRate, taxMult), MoneyMath.HUNDRED)
+        return MoneyMath.round2Double(nominalPct.max(MoneyMath.ZERO))
+    }
+
+    /**
+     * Solves the effective periodic IRR r such that sum_{k=1..n} PMT_k / (1 + r)^k = principal.
+     */
+    private fun solveEffectiveMonthlyIrr(
+        principal: BigDecimal,
+        payments: List<BigDecimal>,
+    ): BigDecimal {
+        if (payments.isEmpty() || principal <= MoneyMath.ZERO) return MoneyMath.ZERO
+        if (payments.size == 1) {
+            return MoneyMath.div(MoneyMath.sub(payments[0], principal), principal).max(MoneyMath.ZERO)
+        }
+        fun presentValue(rate: BigDecimal): BigDecimal {
+            val onePlusR = MoneyMath.add(MoneyMath.ONE, rate)
+            var factor = MoneyMath.ONE
+            var pv = MoneyMath.ZERO
+            for (pmt in payments) {
+                factor = MoneyMath.mul(factor, onePlusR)
+                pv = MoneyMath.add(pv, MoneyMath.div(pmt, factor))
+            }
+            return pv
+        }
+
+        var low = MoneyMath.ZERO
+        var high = MoneyMath.ONE
+        while (presentValue(high) > principal && high < TEN_BD) {
+            high = MoneyMath.mul(high, TWO_BD)
+        }
+        repeat(80) {
+            val mid = MoneyMath.div(MoneyMath.add(low, high), TWO_BD)
+            if (presentValue(mid) > principal) {
+                low = mid
+            } else {
+                high = mid
+            }
+        }
+        return MoneyMath.div(MoneyMath.add(low, high), TWO_BD).max(MoneyMath.ZERO)
+    }
+
+    /**
+     * Computes an exact, zero-drift BigDecimal amortization breakdown directly from actual installment amounts.
+     * Supports both deferred-first-installment (broken-period / kırık vade) and arbitrary custom schedules.
+     */
+    fun computeCustomScheduleBreakdown(
+        principalAmount: Double,
+        installments: List<com.example.data.model.InstallmentEntity>,
+        nominalRatePercentHint: Double,
+        includeKkdfBsmv: Boolean,
+        originalTermMonths: Int,
+        priorPaidInstallments: Int,
+    ): DebtCostBreakdown {
+        val active = installments.filter { !it.isAmountPending && it.amount > 0.0 }
+        val totalPlannedBd = active.fold(MoneyMath.ZERO) { acc, inst -> MoneyMath.add(acc, MoneyMath.bd(inst.amount)) }
+        val totalPlanned = MoneyMath.round2Double(totalPlannedBd)
+        val taxMult = taxMultiplierBd(includeKkdfBsmv)
+
+        if (active.isEmpty()) {
+            return DebtCostBreakdown(
+                hasInterestData = false,
+                principalTotal = 0.0,
+                netInterestTotal = 0.0,
+                kkdfTotal = 0.0,
+                bsmvTotal = 0.0,
+                grandTotal = 0.0,
+                monthlyInterestRatePercent = 0.0,
+                effectiveMonthlyRatePercent = 0.0,
+                includeKkdfBsmv = includeKkdfBsmv,
+                originalTermMonths = originalTermMonths,
+                priorPaidInstallments = priorPaidInstallments,
+                installmentBreakdowns = emptyMap(),
+                isCustomOrIrregularSchedule = false,
+                firstInstallmentDelta = 0.0,
+            )
+        }
+
+        val paymentsBd = active.map { MoneyMath.round2(MoneyMath.bd(it.amount)) }
+        val firstDelta = if (active.size >= 2) {
+            val tailSorted = active.drop(1).map { it.amount }.sorted()
+            val tailMedian = tailSorted[tailSorted.size / 2]
+            MoneyMath.round2Double(MoneyMath.sub(MoneyMath.bd(active.first().amount), MoneyMath.bd(tailMedian)))
+        } else {
+            0.0
+        }
+
+        val effectivePrincipalBd = if (principalAmount > 0.0 && MoneyMath.bd(principalAmount) < totalPlannedBd) {
+            MoneyMath.round2(MoneyMath.bd(principalAmount))
+        } else if (nominalRatePercentHint > 0.0001) {
+            val effHint = MoneyMath.div(MoneyMath.mul(MoneyMath.bd(nominalRatePercentHint), taxMult), MoneyMath.HUNDRED)
+            val onePlusR = MoneyMath.add(MoneyMath.ONE, effHint)
+            var factor = MoneyMath.ONE
+            var pv = MoneyMath.ZERO
+            for (pmt in paymentsBd) {
+                factor = MoneyMath.mul(factor, onePlusR)
+                pv = MoneyMath.add(pv, MoneyMath.div(pmt, factor))
+            }
+            MoneyMath.round2(pv.min(totalPlannedBd))
+        } else {
+            totalPlannedBd
+        }
+
+        val totalCostBd = MoneyMath.round2(MoneyMath.sub(totalPlannedBd, effectivePrincipalBd).max(MoneyMath.ZERO))
+        if (totalCostBd <= SOLVER_TOLERANCE) {
+            var bal = effectivePrincipalBd
+            val rowMap = linkedMapOf<Long, AmortizationRow>()
+            active.forEachIndexed { idx, inst ->
+                val pmt = paymentsBd[idx]
+                bal = MoneyMath.round2(MoneyMath.sub(bal, pmt).max(MoneyMath.ZERO))
+                rowMap[inst.id] = AmortizationRow(
+                    periodNumber = priorPaidInstallments + inst.installmentNumber,
+                    totalPeriods = originalTermMonths,
+                    payment = pmt.toDouble(),
+                    principalPart = pmt.toDouble(),
+                    netInterestPart = 0.0,
+                    kkdfPart = 0.0,
+                    bsmvPart = 0.0,
+                    remainingPrincipalAfter = bal.toDouble(),
+                )
+            }
+            return DebtCostBreakdown(
+                hasInterestData = false,
+                principalTotal = totalPlanned,
+                netInterestTotal = 0.0,
+                kkdfTotal = 0.0,
+                bsmvTotal = 0.0,
+                grandTotal = totalPlanned,
+                monthlyInterestRatePercent = 0.0,
+                effectiveMonthlyRatePercent = 0.0,
+                includeKkdfBsmv = includeKkdfBsmv,
+                originalTermMonths = originalTermMonths,
+                priorPaidInstallments = priorPaidInstallments,
+                installmentBreakdowns = rowMap,
+                isCustomOrIrregularSchedule = kotlin.math.abs(firstDelta) > 0.50,
+                firstInstallmentDelta = firstDelta,
+            )
+        }
+
+        // Detect classic deferred-first-installment (broken-period / kırık vade):
+        // Tail installments [2..n] are uniform within 0.05 TL and installment 1 is strictly larger.
+        val tailPayments = if (paymentsBd.size >= 2) paymentsBd.drop(1) else emptyList()
+        val isUniformTail = tailPayments.isNotEmpty() &&
+            MoneyMath.sub(tailPayments.max(), tailPayments.min()) <= BigDecimal("0.05")
+        val firstDeltaBd = if (tailPayments.isNotEmpty()) {
+            MoneyMath.sub(paymentsBd.first(), tailPayments.first())
+        } else {
+            MoneyMath.ZERO
+        }
+        val isDeferredFirstBrokenPeriod = isUniformTail &&
+            firstDeltaBd > BigDecimal("0.05") &&
+            MoneyMath.mul(tailPayments.first(), MoneyMath.bd(paymentsBd.size)) > MoneyMath.add(effectivePrincipalBd, SOLVER_TOLERANCE)
+
+        val effRateForSchedule: BigDecimal
+        val extraBrokenPeriodCostFirst: BigDecimal
+        val displayNominalPct: Double
+        val displayEffPct: Double
+
+        if (isDeferredFirstBrokenPeriod) {
+            // Regular annuity rate solved from principal + uniform regular installment across n periods
+            val regPmt = tailPayments.first()
+            val uniformList = List(paymentsBd.size) { regPmt }
+            effRateForSchedule = solveEffectiveMonthlyIrr(effectivePrincipalBd, uniformList)
+            extraBrokenPeriodCostFirst = MoneyMath.round2(firstDeltaBd)
+            val solvedNominal = MoneyMath.round2Double(
+                MoneyMath.mul(MoneyMath.div(effRateForSchedule, taxMult), MoneyMath.HUNDRED).max(MoneyMath.ZERO),
+            )
+            displayNominalPct = if (nominalRatePercentHint > 0.0001) nominalRatePercentHint else solvedNominal
+            displayEffPct = effectiveMonthlyRatePercent(displayNominalPct, includeKkdfBsmv)
+        } else {
+            effRateForSchedule = solveEffectiveMonthlyIrr(effectivePrincipalBd, paymentsBd)
+            extraBrokenPeriodCostFirst = MoneyMath.ZERO
+            val solvedNominal = MoneyMath.round2Double(
+                MoneyMath.mul(MoneyMath.div(effRateForSchedule, taxMult), MoneyMath.HUNDRED).max(MoneyMath.ZERO),
+            )
+            displayNominalPct = if (nominalRatePercentHint > 0.0001) nominalRatePercentHint else solvedNominal
+            displayEffPct = effectiveMonthlyRatePercent(displayNominalPct, includeKkdfBsmv)
+        }
+
+        // Walk every real installment using exact BigDecimal arithmetic and guarantee 0.00 drift on the final period
+        var balance = effectivePrincipalBd
+        val rowMap = linkedMapOf<Long, AmortizationRow>()
+        var sumPrincipal = MoneyMath.ZERO
+        var sumNetInt = MoneyMath.ZERO
+        var sumKkdf = MoneyMath.ZERO
+        var sumBsmv = MoneyMath.ZERO
+
+        fun splitCostIntoNetAndTaxes(costTotal: BigDecimal): Triple<BigDecimal, BigDecimal, BigDecimal> {
+            val cleanCost = MoneyMath.round2(costTotal.max(MoneyMath.ZERO))
+            if (cleanCost <= MoneyMath.ZERO) return Triple(MoneyMath.ZERO, MoneyMath.ZERO, MoneyMath.ZERO)
+            if (!includeKkdfBsmv) return Triple(cleanCost, MoneyMath.ZERO, MoneyMath.ZERO)
+            val net = MoneyMath.round2(MoneyMath.div(cleanCost, taxMult))
+            val kkdf = MoneyMath.round2(MoneyMath.mul(net, KKDF_BD))
+            val bsmv = MoneyMath.round2(MoneyMath.sub(MoneyMath.sub(cleanCost, net), kkdf).max(MoneyMath.ZERO))
+            return Triple(net, kkdf, bsmv)
+        }
+
+        val lastIndex = active.lastIndex
+        active.forEachIndexed { idx, inst ->
+            val pmt = paymentsBd[idx]
+            val isLast = idx == lastIndex
+            val principalPart: BigDecimal
+            val periodCost: BigDecimal
+
+            if (isLast) {
+                if (balance <= pmt) {
+                    principalPart = MoneyMath.round2(balance)
+                    periodCost = MoneyMath.round2(MoneyMath.sub(pmt, principalPart).max(MoneyMath.ZERO))
+                } else {
+                    // Fallback when arbitrary payments were front-heavy/back-light: keep principal <= pmt
+                    principalPart = pmt
+                    periodCost = MoneyMath.ZERO
+                }
+            } else {
+                val baseCost = MoneyMath.round2(MoneyMath.mul(balance, effRateForSchedule))
+                val rawCost = if (idx == 0) MoneyMath.add(baseCost, extraBrokenPeriodCostFirst) else baseCost
+                val clampedCost = MoneyMath.clamp(rawCost, MoneyMath.ZERO, pmt)
+                val rawPrincipal = MoneyMath.round2(MoneyMath.sub(pmt, clampedCost).max(MoneyMath.ZERO))
+                principalPart = rawPrincipal.min(balance)
+                periodCost = MoneyMath.round2(MoneyMath.sub(pmt, principalPart).max(MoneyMath.ZERO))
+            }
+
+            balance = MoneyMath.round2(MoneyMath.sub(balance, principalPart).max(MoneyMath.ZERO))
+            val (netInt, kkdf, bsmv) = splitCostIntoNetAndTaxes(periodCost)
+
+            sumPrincipal = MoneyMath.add(sumPrincipal, principalPart)
+            sumNetInt = MoneyMath.add(sumNetInt, netInt)
+            sumKkdf = MoneyMath.add(sumKkdf, kkdf)
+            sumBsmv = MoneyMath.add(sumBsmv, bsmv)
+
+            rowMap[inst.id] = AmortizationRow(
+                periodNumber = priorPaidInstallments + inst.installmentNumber,
+                totalPeriods = originalTermMonths,
+                payment = pmt.toDouble(),
+                principalPart = principalPart.toDouble(),
+                netInterestPart = netInt.toDouble(),
+                kkdfPart = kkdf.toDouble(),
+                bsmvPart = bsmv.toDouble(),
+                remainingPrincipalAfter = balance.toDouble(),
+            )
+        }
+
+        val grandTotalBd = MoneyMath.add(
+            MoneyMath.add(sumPrincipal, sumNetInt),
+            MoneyMath.add(sumKkdf, sumBsmv),
+        )
+        return DebtCostBreakdown(
+            hasInterestData = true,
+            principalTotal = MoneyMath.round2Double(sumPrincipal),
+            netInterestTotal = MoneyMath.round2Double(sumNetInt),
+            kkdfTotal = MoneyMath.round2Double(sumKkdf),
+            bsmvTotal = MoneyMath.round2Double(sumBsmv),
+            grandTotal = MoneyMath.round2Double(grandTotalBd).coerceAtLeast(0.01),
+            monthlyInterestRatePercent = displayNominalPct,
+            effectiveMonthlyRatePercent = displayEffPct,
+            includeKkdfBsmv = includeKkdfBsmv,
+            originalTermMonths = originalTermMonths,
+            priorPaidInstallments = priorPaidInstallments,
+            installmentBreakdowns = rowMap,
+            isCustomOrIrregularSchedule = true,
+            firstInstallmentDelta = firstDelta,
+        )
+    }
+
     fun calculateRevolvingPreview(
         balance: Double,
         monthlyInterestRatePercent: Double,
@@ -347,7 +637,23 @@ object InterestCalculator {
         }
         val priorPaid = debt.priorPaidInstallments.coerceAtLeast(0)
 
+        val activeInstallments = sorted.filter { !it.isAmountPending && it.amount > 0.0 }
+        val hasPrincipalSpread = debt.planType == PlanType.INSTALLMENT &&
+            debt.principalAmount > 0.0 &&
+            totalPlanned > debt.principalAmount + 0.05 &&
+            priorPaid == 0
+
         if (ratePct <= 0.0001) {
+            if (hasPrincipalSpread && activeInstallments.isNotEmpty()) {
+                return computeCustomScheduleBreakdown(
+                    principalAmount = debt.principalAmount,
+                    installments = activeInstallments,
+                    nominalRatePercentHint = 0.0,
+                    includeKkdfBsmv = includeTax,
+                    originalTermMonths = originalTerm,
+                    priorPaidInstallments = priorPaid,
+                )
+            }
             return DebtCostBreakdown(
                 hasInterestData = false,
                 principalTotal = totalPlanned,
@@ -496,6 +802,23 @@ object InterestCalculator {
             remainingTermMonths = remTermForCalc,
             includeKkdfBsmv = includeTax,
         )
+
+        // If actual saved installments differ from equal-annuity schedule (deferred/broken-period 1st installment,
+        // custom schedule, or user-edited installments), compute exact zero-drift breakdown from real cashflows.
+        val hasUnequalInstallments = activeInstallments.size >= 2 &&
+            (activeInstallments.maxOf { it.amount } - activeInstallments.minOf { it.amount }) > 0.50
+        val deviatesFromTheoretical = kotlin.math.abs(totalPlanned - summary.remainingRepayment) > 1.0
+        if (activeInstallments.isNotEmpty() && (hasUnequalInstallments || deviatesFromTheoretical)) {
+            val principalForRealSchedule = if (priorPaid > 0) summary.remainingPrincipal else inferredPrincipal
+            return computeCustomScheduleBreakdown(
+                principalAmount = principalForRealSchedule,
+                installments = activeInstallments,
+                nominalRatePercentHint = ratePct,
+                includeKkdfBsmv = includeTax,
+                originalTermMonths = originalTerm,
+                priorPaidInstallments = priorPaid,
+            )
+        }
 
         val rowMap = mutableMapOf<Long, AmortizationRow>()
         val remSchedule = summary.remainingSchedule

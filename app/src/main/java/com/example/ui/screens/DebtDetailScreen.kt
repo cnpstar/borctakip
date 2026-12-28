@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EditCalendar
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lock
@@ -93,9 +94,11 @@ import com.example.data.model.AnnualExpenseCategory
 import com.example.data.model.DebtCategory
 import com.example.data.model.DebtWithInstallments
 import com.example.data.model.ExchangeRateState
+import com.example.data.model.InstallmentEditPatch
 import com.example.data.model.InstallmentEntity
 import com.example.data.model.VaultItemEntity
 import com.example.ui.components.EditArchivedRatesDialog
+import com.example.ui.sheets.BulkEditInstallmentsSheet
 import com.example.ui.components.HistoricalRateComparisonSection
 import com.example.ui.components.PolicyRenewalMiniBadge
 import com.example.ui.components.StatusPill
@@ -119,6 +122,7 @@ fun DebtDetailScreen(
     onEditDebt: () -> Unit,
     onToggleInstallmentPaid: (Long, Boolean) -> Unit,
     onUpdateInstallment: (Long, Double, Long, Boolean) -> Unit,
+    onUpdateInstallmentsBatch: (Long, List<InstallmentEditPatch>) -> Unit = { _, _ -> },
     onUpdateDebtRenewal: (Long, AnnualExpenseCategory?, Long?, Int) -> Unit,
     onUpdateDebtInterest: (Long, Double, Double, Boolean, Int, Int) -> Unit,
     onUpdateDebtArchiveRates: (Long, Long?, Double?, Double?, Double?, Double?) -> Unit,
@@ -146,6 +150,7 @@ fun DebtDetailScreen(
     var showEditRenewalDialog by rememberSaveable { mutableStateOf(false) }
     var showEditInterestDialog by rememberSaveable { mutableStateOf(false) }
     var showEditArchiveRatesDialog by rememberSaveable { mutableStateOf(false) }
+    var showBulkEditSheet by rememberSaveable { mutableStateOf(false) }
     var editingInstallmentId by rememberSaveable { mutableStateOf<Long?>(null) }
     val editingInstallment = remember(editingInstallmentId, installments) {
         editingInstallmentId?.let { id -> installments.firstOrNull { it.id == id } }
@@ -224,7 +229,8 @@ fun DebtDetailScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 680.dp),
+                    .widthIn(max = 680.dp)
+                    .testTag("debt_detail_list"),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -494,6 +500,13 @@ fun DebtDetailScreen(
                                             containerColor = MaterialTheme.colorScheme.surface,
                                             contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
+                                        if (costBreakdown.isCustomOrIrregularSchedule) {
+                                            StatusPill(
+                                                text = "Özel / Kırık Vade",
+                                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            )
+                                        }
                                     }
 
                                     // 3-segment proportional bar: Principal / Net Interest / KKDF+BSMV Tax
@@ -574,6 +587,16 @@ fun DebtDetailScreen(
                                                 color = vade.overdue,
                                             )
                                         }
+                                    }
+
+                                    if (costBreakdown.isCustomOrIrregularSchedule && kotlin.math.abs(costBreakdown.firstInstallmentDelta) > 0.50) {
+                                        val sign = if (costBreakdown.firstInstallmentDelta > 0.0) "+" else ""
+                                        Text(
+                                            text = "Gerçek taksit toplamı: ${maskedCurrency(costBreakdown.grandTotal)} · 1. taksit farkı: $sign${maskedCurrency(costBreakdown.firstInstallmentDelta)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = vade.dueSoon,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
                                     }
 
                                     if (costBreakdown.priorPaidInstallments > 0) {
@@ -877,6 +900,19 @@ fun DebtDetailScreen(
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Yeni Dönem")
                         }
+                    } else if (installments.size >= 2) {
+                        TextButton(
+                            onClick = { showBulkEditSheet = true },
+                            modifier = Modifier.testTag("detail_bulk_edit_installments_btn"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.EditCalendar,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Toplu Düzenle")
+                        }
                     }
                 }
             }
@@ -1066,6 +1102,17 @@ fun DebtDetailScreen(
             onSave = { newAmount, newDueDate, markPaid ->
                 onUpdateInstallment(inst.id, newAmount, newDueDate, markPaid)
                 editingInstallmentId = null
+            },
+        )
+    }
+
+    if (showBulkEditSheet) {
+        BulkEditInstallmentsSheet(
+            debtWithInstallments = debtWithInstallments,
+            onDismiss = { showBulkEditSheet = false },
+            onSaveBatch = { patches ->
+                onUpdateInstallmentsBatch(debt.id, patches)
+                showBulkEditSheet = false
             },
         )
     }

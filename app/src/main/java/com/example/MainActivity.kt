@@ -1072,6 +1072,15 @@ fun VadePlanApp(
                             }
                         }
                     },
+                    onUpdateInstallmentsBatch = { debtId, patches ->
+                        viewModel.updateInstallmentsBatch(debtId, patches) { ok ->
+                            if (ok) {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("${patches.size} taksit güncellendi.")
+                                }
+                            }
+                        }
+                    },
                     onUpdateDebtRenewal = { debtId, cat, date, warnDays ->
                         viewModel.updateDebtRenewal(debtId, cat, date, warnDays) {
                             scope.launch {
@@ -2279,7 +2288,7 @@ fun VadePlanApp(
                 customTags = uiState.personalization.customTags,
                 favoriteInstitutions = uiState.personalization.favoriteInstitutions,
                 onDismiss = { showAddDebtSheet = false },
-                onSave = { title, institution, category, planType, amount, mode, count, firstDue, remDays, tags, notes, renewalCat, renewalDate, renewalWarnDays, principal, monthlyRate, includeTax, origTerm, priorPaid, ccStatementMode, isAutoPay ->
+                onSave = { title, institution, category, planType, amount, mode, count, firstDue, remDays, tags, notes, renewalCat, renewalDate, renewalWarnDays, principal, monthlyRate, includeTax, origTerm, priorPaid, ccStatementMode, isAutoPay, customInstallments ->
                     viewModel.addDebt(
                         title = title,
                         institution = institution,
@@ -2302,6 +2311,7 @@ fun VadePlanApp(
                         priorPaidInstallments = priorPaid,
                         creditCardStatementMode = ccStatementMode,
                         isAutoPay = isAutoPay,
+                        customInstallments = customInstallments,
                     ) {
                         showAddDebtSheet = false
                         scope.launch {

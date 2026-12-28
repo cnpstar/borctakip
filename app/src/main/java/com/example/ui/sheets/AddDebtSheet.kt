@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.EditCalendar
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Payments
@@ -69,11 +70,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.DateUtils
 import com.example.data.InterestCalculator
+import com.example.data.MoneyMath
 import com.example.data.model.AmountInputMode
 import com.example.data.model.AnnualExpenseCategory
 import com.example.data.model.CreditCardStatementMode
+import com.example.data.model.CustomInstallmentDraft
 import com.example.data.model.CustomTagItem
 import com.example.data.model.DebtCategory
+import com.example.data.model.InstallmentEntity
 import com.example.data.model.KkdfDefaultMode
 import com.example.data.model.PersonalizationPreferences
 import com.example.data.model.PlanType
@@ -126,6 +130,7 @@ fun AddDebtSheet(
         priorPaidInstallments: Int,
         creditCardStatementMode: CreditCardStatementMode,
         isAutoPay: Boolean,
+        customInstallments: List<CustomInstallmentDraft>,
     ) -> Unit,
 ) {
     val vade = LocalVadeColors.current
@@ -180,6 +185,13 @@ fun AddDebtSheet(
     var showDatePicker by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
 
+    var hasCustomFirstInstallment by remember { mutableStateOf(false) }
+    var firstInstallmentAmountText by remember { mutableStateOf("") }
+    var firstInstallmentError by remember { mutableStateOf<String?>(null) }
+    var showInlineScheduleEditor by remember { mutableStateOf(false) }
+    var customScheduleRows by remember { mutableStateOf<List<CustomInstallmentRowState>>(emptyList()) }
+    var customScheduleError by remember { mutableStateOf<String?>(null) }
+
     var titleError by remember { mutableStateOf<String?>(null) }
     var amountError by remember { mutableStateOf<String?>(null) }
     var countError by remember { mutableStateOf<String?>(null) }
@@ -193,6 +205,8 @@ fun AddDebtSheet(
         singleOrRecurringAmountText.isNotBlank() ||
         monthlyInterestRateText.isNotBlank() ||
         remainingCountText.isNotBlank() ||
+        firstInstallmentAmountText.isNotBlank() ||
+        customScheduleRows.any { it.amountText.isNotBlank() } ||
         notes.isNotBlank() ||
         customTagInput.isNotBlank() ||
         selectedTags.isNotEmpty() ||
@@ -207,11 +221,16 @@ fun AddDebtSheet(
         onRequestConfirmDiscard = { showDiscardDialog = true },
     )
 
+    val isCustomTableActive = selectedPlanType == PlanType.INSTALLMENT &&
+        (amountMode == AmountInputMode.CUSTOM_SCHEDULE || showInlineScheduleEditor)
+    val parsedFirstInstallmentInput = DateUtils.parseTurkishDouble(firstInstallmentAmountText) ?: 0.0
+
     val activeAmountText = when {
         selectedPlanType != PlanType.INSTALLMENT -> singleOrRecurringAmountText
         amountMode == AmountInputMode.PRINCIPAL_WITH_INTEREST -> principalText
         amountMode == AmountInputMode.PER_INSTALLMENT -> installmentAmountText
-        else -> totalDebtAmountText
+        amountMode == AmountInputMode.TOTAL_DEBT -> totalDebtAmountText
+        else -> principalText
     }
     val parsedAmount = DateUtils.parseTurkishDouble(activeAmountText) ?: 0.0
     val parsedPrincipalInput = DateUtils.parseTurkishDouble(principalText) ?: 0.0
@@ -230,36 +249,6 @@ fun AddDebtSheet(
         0
     }
     val parsedMonthlyRate = DateUtils.parseTurkishDecimal(monthlyInterestRateText)?.coerceAtLeast(0.0) ?: 0.0
-
-    // Auto-solve nominal monthly interest rate in "Hazır Taksit" mode when principal + totalTerm + installment are given
-    LaunchedEffect(
-        selectedPlanType,
-        amountMode,
-        parsedPrincipalInput,
-        parsedAmount,
-        parsedTotalTerm,
-        includeKkdfBsmv,
-        userEditedRate,
-    ) {
-        if (selectedPlanType == PlanType.INSTALLMENT &&
-            amountMode == AmountInputMode.PER_INSTALLMENT &&
-            !userEditedRate &&
-            parsedPrincipalInput > 0.0 &&
-            parsedAmount > 0.0 &&
-            parsedTotalTerm >= 1
-        ) {
-            val solved = InterestCalculator.solveMonthlyInterestRatePercent(
-                principalAmount = parsedPrincipalInput,
-                monthlyInstallment = parsedAmount,
-                totalTermMonths = parsedTotalTerm,
-                includeKkdfBsmv = includeKkdfBsmv,
-            )
-            if (solved != null) {
-                monthlyInterestRateText = String.format(Locale.US, "%.2f", solved)
-                rateAutoSolved = true
-            }
-        }
-    }
 
     val forwardLoanSummary = remember(
         selectedPlanType,
@@ -286,6 +275,203 @@ fun AddDebtSheet(
         }
     }
 
+    // Helper to seed/resize custom schedule rows while preserving existing user entries
+    fun seedOrResizeCustomRows(
+        targetCount: Int,
+        baseFirstDue: Long,
+        existing: List<CustomInstallmentRowState>,
+    ): List<CustomInstallmentRowState> {
+        val safeCount = targetCount.coerceIn(1, 240)
+        val regularFallback = when {
+            amountMode == AmountInputMode.PRINCIPAL_WITH_INTEREST && forwardLoanSummary != null ->
+                forwardLoanSummary.monthlyInstallment
+            amountMode == AmountInputMode.PER_INSTALLMENT && parsedAmount > 0.0 -> parsedAmount
+            amountMode == AmountInputMode.TOTAL_DEBT && parsedAmount > 0.0 ->
+                MoneyMath.round2Double(parsedAmount / safeCount)
+            parsedPrincipalInput > 0.0 -> MoneyMath.round2Double(parsedPrincipalInput / safeCount)
+            else -> 0.0
+        }
+        val firstFallback = if (hasCustomFirstInstallment && parsedFirstInstallmentInput > 0.0) {
+            parsedFirstInstallmentInput
+        } else {
+            regularFallback
+        }
+        return (0 until safeCount).map { idx ->
+            val prev = existing.getOrNull(idx)
+            if (prev != null) {
+                prev
+            } else {
+                val seedAmt = if (idx == 0) firstFallback else regularFallback
+                CustomInstallmentRowState(
+                    amountText = formatPlainTurkishDecimal(seedAmt),
+                    dueDateEpochDay = DateUtils.addMonths(baseFirstDue, idx),
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(isCustomTableActive, parsedRemainingTerm) {
+        if (isCustomTableActive && customScheduleRows.size != parsedRemainingTerm) {
+            customScheduleRows = seedOrResizeCustomRows(
+                targetCount = parsedRemainingTerm,
+                baseFirstDue = customScheduleRows.firstOrNull()?.dueDateEpochDay ?: firstDueDateEpochDay,
+                existing = customScheduleRows,
+            )
+        }
+    }
+
+    // Build effective custom installments list when either Custom Schedule table or First-Installment difference is active
+    val effectiveCustomDrafts: List<CustomInstallmentDraft> = remember(
+        selectedPlanType,
+        amountMode,
+        isCustomTableActive,
+        customScheduleRows,
+        hasCustomFirstInstallment,
+        parsedFirstInstallmentInput,
+        parsedAmount,
+        parsedRemainingTerm,
+        firstDueDateEpochDay,
+        forwardLoanSummary,
+    ) {
+        if (selectedPlanType != PlanType.INSTALLMENT) {
+            emptyList()
+        } else if (isCustomTableActive) {
+            customScheduleRows.map { row ->
+                CustomInstallmentDraft(
+                    amount = MoneyMath.round2Double((DateUtils.parseTurkishDouble(row.amountText) ?: 0.0).coerceAtLeast(0.0)),
+                    dueDateEpochDay = row.dueDateEpochDay,
+                )
+            }
+        } else if (hasCustomFirstInstallment && parsedRemainingTerm >= 2 && parsedFirstInstallmentInput > 0.0) {
+            val regularAmt = when (amountMode) {
+                AmountInputMode.PRINCIPAL_WITH_INTEREST -> forwardLoanSummary?.monthlyInstallment ?: 0.0
+                AmountInputMode.PER_INSTALLMENT -> parsedAmount
+                AmountInputMode.TOTAL_DEBT -> {
+                    val remainingAfterFirst = (parsedAmount - parsedFirstInstallmentInput).coerceAtLeast(0.0)
+                    MoneyMath.round2Double(remainingAfterFirst / (parsedRemainingTerm - 1))
+                }
+                AmountInputMode.CUSTOM_SCHEDULE -> 0.0
+            }
+            if (regularAmt > 0.0) {
+                (0 until parsedRemainingTerm).map { idx ->
+                    val amt = if (idx == 0) {
+                        MoneyMath.round2Double(parsedFirstInstallmentInput)
+                    } else if (amountMode == AmountInputMode.TOTAL_DEBT && idx == parsedRemainingTerm - 1) {
+                        val assigned = MoneyMath.round2Double(parsedFirstInstallmentInput + regularAmt * (parsedRemainingTerm - 2))
+                        MoneyMath.round2Double((parsedAmount - assigned).coerceAtLeast(0.01))
+                    } else {
+                        MoneyMath.round2Double(regularAmt)
+                    }
+                    CustomInstallmentDraft(
+                        amount = amt,
+                        dueDateEpochDay = DateUtils.addMonths(firstDueDateEpochDay, idx),
+                    )
+                }
+            } else {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+    }
+
+    val customDraftsAllPositive = effectiveCustomDrafts.isNotEmpty() && effectiveCustomDrafts.all { it.amount > 0.0 }
+    val customScheduleTotal = remember(effectiveCustomDrafts) {
+        MoneyMath.round2Double(
+            effectiveCustomDrafts.fold(MoneyMath.ZERO) { acc, item -> MoneyMath.add(acc, MoneyMath.bd(item.amount)) },
+        )
+    }
+
+    // Auto-solve nominal monthly interest rate when principal + installment(s) are given
+    LaunchedEffect(
+        selectedPlanType,
+        amountMode,
+        parsedPrincipalInput,
+        parsedAmount,
+        parsedTotalTerm,
+        includeKkdfBsmv,
+        userEditedRate,
+        effectiveCustomDrafts,
+        customDraftsAllPositive,
+        priorPaidCount,
+    ) {
+        if (selectedPlanType != PlanType.INSTALLMENT || userEditedRate || parsedPrincipalInput <= 0.0) {
+            return@LaunchedEffect
+        }
+        if (customDraftsAllPositive && priorPaidCount == 0 && amountMode != AmountInputMode.PRINCIPAL_WITH_INTEREST) {
+            val mockInsts = effectiveCustomDrafts.mapIndexed { idx, draft ->
+                InstallmentEntity(
+                    id = idx.toLong() + 1L,
+                    debtId = 0L,
+                    installmentNumber = idx + 1,
+                    totalInstallments = effectiveCustomDrafts.size,
+                    amount = draft.amount,
+                    dueDateEpochDay = draft.dueDateEpochDay,
+                )
+            }
+            val breakdown = InterestCalculator.computeCustomScheduleBreakdown(
+                principalAmount = parsedPrincipalInput,
+                installments = mockInsts,
+                nominalRatePercentHint = 0.0,
+                includeKkdfBsmv = includeKkdfBsmv,
+                originalTermMonths = parsedTotalTerm,
+                priorPaidInstallments = 0,
+            )
+            if (breakdown.hasInterestData && breakdown.monthlyInterestRatePercent >= 0.0) {
+                monthlyInterestRateText = String.format(Locale.US, "%.2f", breakdown.monthlyInterestRatePercent)
+                rateAutoSolved = true
+            }
+        } else if (amountMode == AmountInputMode.PER_INSTALLMENT &&
+            !hasCustomFirstInstallment &&
+            parsedAmount > 0.0 &&
+            parsedTotalTerm >= 1
+        ) {
+            val solved = InterestCalculator.solveMonthlyInterestRatePercent(
+                principalAmount = parsedPrincipalInput,
+                monthlyInstallment = parsedAmount,
+                totalTermMonths = parsedTotalTerm,
+                includeKkdfBsmv = includeKkdfBsmv,
+            )
+            if (solved != null) {
+                monthlyInterestRateText = String.format(Locale.US, "%.2f", solved)
+                rateAutoSolved = true
+            }
+        }
+    }
+
+    val customBreakdownPreview = remember(
+        customDraftsAllPositive,
+        effectiveCustomDrafts,
+        parsedPrincipalInput,
+        parsedMonthlyRate,
+        includeKkdfBsmv,
+        parsedTotalTerm,
+        priorPaidCount,
+    ) {
+        if (customDraftsAllPositive && (parsedPrincipalInput > 0.0 || parsedMonthlyRate > 0.0)) {
+            val mockInsts = effectiveCustomDrafts.mapIndexed { idx, draft ->
+                InstallmentEntity(
+                    id = idx.toLong() + 1L,
+                    debtId = 0L,
+                    installmentNumber = idx + 1,
+                    totalInstallments = effectiveCustomDrafts.size,
+                    amount = draft.amount,
+                    dueDateEpochDay = draft.dueDateEpochDay,
+                )
+            }
+            InterestCalculator.computeCustomScheduleBreakdown(
+                principalAmount = parsedPrincipalInput,
+                installments = mockInsts,
+                nominalRatePercentHint = parsedMonthlyRate,
+                includeKkdfBsmv = includeKkdfBsmv,
+                originalTermMonths = parsedTotalTerm,
+                priorPaidInstallments = priorPaidCount,
+            )
+        } else {
+            null
+        }
+    }
+
     val reverseLoanSummary = remember(
         selectedPlanType,
         amountMode,
@@ -294,8 +480,10 @@ fun AddDebtSheet(
         parsedTotalTerm,
         parsedRemainingTerm,
         includeKkdfBsmv,
+        customDraftsAllPositive,
     ) {
         if (selectedPlanType == PlanType.INSTALLMENT &&
+            !customDraftsAllPositive &&
             amountMode != AmountInputMode.PRINCIPAL_WITH_INTEREST &&
             parsedPrincipalInput > 0.0 &&
             parsedMonthlyRate > 0.0
@@ -343,6 +531,7 @@ fun AddDebtSheet(
 
     val previewPerMonth = when {
         isCreditCardPendingMode -> 0.0
+        customDraftsAllPositive -> effectiveCustomDrafts.first().amount
         forwardLoanSummary != null -> forwardLoanSummary.monthlyInstallment
         selectedPlanType == PlanType.INSTALLMENT && amountMode == AmountInputMode.TOTAL_DEBT && parsedRemainingTerm > 0 ->
             parsedAmount / parsedRemainingTerm
@@ -350,17 +539,25 @@ fun AddDebtSheet(
     }
     val previewTotal = when {
         isCreditCardPendingMode -> 0.0
+        customDraftsAllPositive -> customScheduleTotal
         selectedPlanType == PlanType.MONTHLY_RECURRING -> parsedAmount
         forwardLoanSummary != null -> forwardLoanSummary.remainingRepayment
         selectedPlanType == PlanType.SINGLE_DEADLINE -> parsedAmount
         selectedPlanType == PlanType.INSTALLMENT && amountMode == AmountInputMode.TOTAL_DEBT -> parsedAmount
         else -> parsedAmount * parsedRemainingTerm
     }
-    val previewMaturity = DateUtils.addMonths(firstDueDateEpochDay, (parsedRemainingTerm - 1).coerceAtLeast(0))
+    val previewMaturity = if (effectiveCustomDrafts.isNotEmpty()) {
+        effectiveCustomDrafts.maxOf { it.dueDateEpochDay }
+    } else {
+        DateUtils.addMonths(firstDueDateEpochDay, (parsedRemainingTerm - 1).coerceAtLeast(0))
+    }
 
     val accentColor = selectedCategory.accentColor()
     val heroMetricLabel = when {
         isCreditCardPendingMode -> "Ekstre Durumu"
+        customDraftsAllPositive && effectiveCustomDrafts.size >= 2 &&
+            kotlin.math.abs(effectiveCustomDrafts[0].amount - effectiveCustomDrafts[1].amount) > 0.01 ->
+            "İlk Taksit (Özel Plan)"
         selectedPlanType == PlanType.INSTALLMENT -> "Aylık Taksit"
         selectedPlanType == PlanType.SINGLE_DEADLINE -> "Tek Ödeme Tutarı"
         selectedCategory == DebtCategory.OVERDRAFT -> "Kullanılan Bakiye"
@@ -372,6 +569,9 @@ fun AddDebtSheet(
         else -> "Tutar girin"
     }
     val heroSecondaryTag = when {
+        customDraftsAllPositive && effectiveCustomDrafts.size >= 2 &&
+            kotlin.math.abs(effectiveCustomDrafts[0].amount - effectiveCustomDrafts[1].amount) > 0.01 ->
+            "Toplam: ${maskedCurrency(customScheduleTotal)}"
         selectedPlanType == PlanType.INSTALLMENT -> if (priorPaidCount > 0) {
             "$parsedRemainingTerm/$parsedTotalTerm Taksit"
         } else {
@@ -385,15 +585,6 @@ fun AddDebtSheet(
         var valid = true
         if (title.isBlank()) {
             titleError = "Lütfen borç veya kredi adını girin."
-            valid = false
-        }
-        val amt = if (isCreditCardPendingMode) {
-            0.0
-        } else {
-            DateUtils.parseTurkishDouble(activeAmountText)
-        }
-        if (!isCreditCardPendingMode && (amt == null || amt <= 0.0)) {
-            amountError = "Lütfen geçerli bir tutar girin."
             valid = false
         }
         val totalTerm = if (selectedPlanType == PlanType.INSTALLMENT) {
@@ -415,6 +606,46 @@ fun AddDebtSheet(
         } else {
             totalTerm
         }
+
+        val usingCustomTable = selectedPlanType == PlanType.INSTALLMENT && isCustomTableActive
+        val usingFirstInstallmentDiff = selectedPlanType == PlanType.INSTALLMENT &&
+            !usingCustomTable &&
+            hasCustomFirstInstallment &&
+            remainingTerm >= 2
+
+        val amt: Double? = when {
+            isCreditCardPendingMode -> 0.0
+            usingCustomTable -> {
+                if (effectiveCustomDrafts.size != remainingTerm || effectiveCustomDrafts.any { it.amount <= 0.0 }) {
+                    customScheduleError = "Lütfen tüm taksitler için 0'dan büyük geçerli bir tutar girin."
+                    valid = false
+                    null
+                } else {
+                    customScheduleError = null
+                    customScheduleTotal
+                }
+            }
+            else -> {
+                val parsed = DateUtils.parseTurkishDouble(activeAmountText)
+                if (parsed == null || parsed <= 0.0) {
+                    amountError = "Lütfen geçerli bir tutar girin."
+                    valid = false
+                }
+                parsed
+            }
+        }
+
+        if (usingFirstInstallmentDiff) {
+            val firstParsed = DateUtils.parseTurkishDouble(firstInstallmentAmountText)
+            if (firstParsed == null || firstParsed <= 0.0) {
+                firstInstallmentError = "Lütfen geçerli bir ilk taksit tutarı girin."
+                valid = false
+            } else if (amountMode == AmountInputMode.TOTAL_DEBT && amt != null && firstParsed >= amt) {
+                firstInstallmentError = "İlk taksit, toplam geri ödemeden küçük olmalıdır."
+                valid = false
+            }
+        }
+
         if (valid && amt != null) {
             val combinedTags = selectedTags + TagUtils.parseTags(customTagInput)
             val principalToSave = when {
@@ -430,6 +661,11 @@ fun AddDebtSheet(
             }
             val rateToSave = if (selectedCategory == DebtCategory.SUBSCRIPTION_BILL) 0.0 else parsedMonthlyRate
             val kkdfToSave = if (selectedCategory == DebtCategory.SUBSCRIPTION_BILL) false else includeKkdfBsmv
+            val customToSave = if ((usingCustomTable || usingFirstInstallmentDiff) && customDraftsAllPositive) {
+                effectiveCustomDrafts
+            } else {
+                emptyList()
+            }
             onSave(
                 title,
                 institution,
@@ -438,7 +674,7 @@ fun AddDebtSheet(
                 amt,
                 amountMode,
                 remainingTerm,
-                firstDueDateEpochDay,
+                customToSave.minOfOrNull { it.dueDateEpochDay } ?: firstDueDateEpochDay,
                 reminderDays,
                 combinedTags,
                 notes,
@@ -452,6 +688,7 @@ fun AddDebtSheet(
                 priorPaidToSave,
                 creditCardStatementMode,
                 isAutoPay,
+                customToSave,
             )
         }
     }
@@ -671,8 +908,19 @@ fun AddDebtSheet(
                                         onClick = {
                                             amountMode = mode
                                             amountError = null
-                                            if (mode == AmountInputMode.PER_INSTALLMENT) {
+                                            customScheduleError = null
+                                            if (mode == AmountInputMode.CUSTOM_SCHEDULE) {
+                                                customScheduleRows = seedOrResizeCustomRows(
+                                                    targetCount = parsedRemainingTerm,
+                                                    baseFirstDue = customScheduleRows.firstOrNull()?.dueDateEpochDay ?: firstDueDateEpochDay,
+                                                    existing = customScheduleRows,
+                                                )
                                                 userEditedRate = false
+                                            } else {
+                                                showInlineScheduleEditor = false
+                                                if (mode == AmountInputMode.PER_INSTALLMENT) {
+                                                    userEditedRate = false
+                                                }
                                             }
                                         },
                                         label = { Text(mode.titleTr) },
@@ -693,7 +941,7 @@ fun AddDebtSheet(
                                 if (isPrincipalPrimary) {
                                     amountError = null
                                 }
-                                if (amountMode == AmountInputMode.PER_INSTALLMENT) {
+                                if (amountMode == AmountInputMode.PER_INSTALLMENT || amountMode == AmountInputMode.CUSTOM_SCHEDULE) {
                                     userEditedRate = false
                                 }
                             },
@@ -788,7 +1036,8 @@ fun AddDebtSheet(
                     // Separate input for Hazır Taksit / Toplam Tutar (when installment) or Single / Recurring amount
                     val showSecondaryAmountField = when {
                         isCreditCardPendingMode -> false
-                        selectedPlanType == PlanType.INSTALLMENT && amountMode == AmountInputMode.PRINCIPAL_WITH_INTEREST -> false
+                        selectedPlanType == PlanType.INSTALLMENT &&
+                            (amountMode == AmountInputMode.PRINCIPAL_WITH_INTEREST || amountMode == AmountInputMode.CUSTOM_SCHEDULE) -> false
                         else -> true
                     }
                     if (showSecondaryAmountField) {
@@ -927,6 +1176,206 @@ fun AddDebtSheet(
                                         .testTag("debt_remaining_count_input"),
                                 )
                             }
+
+                            // First-installment broken-period (kırık vade) switch for non-custom modes when >= 2 installments
+                            if (amountMode != AmountInputMode.CUSTOM_SCHEDULE && parsedRemainingTerm >= 2) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (hasCustomFirstInstallment) accentColor.copy(alpha = 0.5f)
+                                                else MaterialTheme.colorScheme.outlineVariant,
+                                                shape = RoundedCornerShape(14.dp),
+                                            )
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "İlk taksit farklı / ötelemeli (Kırık vade)",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                                Text(
+                                                    text = "Ötelemeli ek hesap veya kredide 1. taksit tutarını ayrı girin",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Switch(
+                                                checked = hasCustomFirstInstallment,
+                                                onCheckedChange = { enabled ->
+                                                    hasCustomFirstInstallment = enabled
+                                                    firstInstallmentError = null
+                                                    if (enabled && firstInstallmentAmountText.isBlank()) {
+                                                        val seed = when {
+                                                            amountMode == AmountInputMode.PRINCIPAL_WITH_INTEREST && forwardLoanSummary != null ->
+                                                                forwardLoanSummary.monthlyInstallment
+                                                            amountMode == AmountInputMode.PER_INSTALLMENT && parsedAmount > 0.0 -> parsedAmount
+                                                            amountMode == AmountInputMode.TOTAL_DEBT && parsedAmount > 0.0 ->
+                                                                MoneyMath.round2Double(parsedAmount / parsedRemainingTerm)
+                                                            else -> 0.0
+                                                        }
+                                                        if (seed > 0.0) {
+                                                            firstInstallmentAmountText = formatPlainTurkishDecimal(seed)
+                                                        }
+                                                    }
+                                                    userEditedRate = false
+                                                },
+                                                modifier = Modifier.testTag("add_debt_first_inst_diff_switch"),
+                                            )
+                                        }
+
+                                        AnimatedVisibility(visible = hasCustomFirstInstallment) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                val regularRef = when (amountMode) {
+                                                    AmountInputMode.PRINCIPAL_WITH_INTEREST -> forwardLoanSummary?.monthlyInstallment ?: 0.0
+                                                    AmountInputMode.PER_INSTALLMENT -> parsedAmount
+                                                    AmountInputMode.TOTAL_DEBT -> {
+                                                        if (parsedAmount > parsedFirstInstallmentInput && parsedRemainingTerm >= 2) {
+                                                            MoneyMath.round2Double((parsedAmount - parsedFirstInstallmentInput) / (parsedRemainingTerm - 1))
+                                                        } else {
+                                                            0.0
+                                                        }
+                                                    }
+                                                    AmountInputMode.CUSTOM_SCHEDULE -> 0.0
+                                                }
+                                                val diffVsRegular = if (parsedFirstInstallmentInput > 0.0 && regularRef > 0.0) {
+                                                    MoneyMath.round2Double(
+                                                        MoneyMath.sub(MoneyMath.bd(parsedFirstInstallmentInput), MoneyMath.bd(regularRef)),
+                                                    )
+                                                } else {
+                                                    0.0
+                                                }
+                                                OutlinedTextField(
+                                                    value = firstInstallmentAmountText,
+                                                    onValueChange = {
+                                                        firstInstallmentAmountText = it
+                                                        firstInstallmentError = null
+                                                        userEditedRate = false
+                                                    },
+                                                    label = { Text("1. Taksit (İlk Vade) Tutarı (₺) *") },
+                                                    placeholder = { Text("Örn: 31836,92") },
+                                                    singleLine = true,
+                                                    isError = firstInstallmentError != null,
+                                                    supportingText = firstInstallmentError?.let { msg -> { Text(msg) } }
+                                                        ?: if (kotlin.math.abs(diffVsRegular) > 0.01 && regularRef > 0.0) {
+                                                            val sign = if (diffVsRegular > 0.0) "+" else ""
+                                                            {
+                                                                Text(
+                                                                    "Kalan ${parsedRemainingTerm - 1} taksit: ${maskedCurrency(regularRef)} · 1. taksit farkı: $sign${maskedCurrency(diffVsRegular)}",
+                                                                )
+                                                            }
+                                                        } else {
+                                                            null
+                                                        },
+                                                    shape = fieldShape,
+                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("debt_first_installment_input"),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        val nextOpen = !showInlineScheduleEditor
+                                        if (nextOpen) {
+                                            customScheduleRows = seedOrResizeCustomRows(
+                                                targetCount = parsedRemainingTerm,
+                                                baseFirstDue = firstDueDateEpochDay,
+                                                existing = emptyList(),
+                                            )
+                                        }
+                                        showInlineScheduleEditor = nextOpen
+                                        customScheduleError = null
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("add_debt_toggle_schedule_editor_btn"),
+                                    shape = fieldShape,
+                                ) {
+                                    Icon(Icons.Filled.EditCalendar, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        if (showInlineScheduleEditor) "Özel Taksit Tablosunu Kapat"
+                                        else "Taksit Tablosunu Tek Tek Düzenle",
+                                    )
+                                }
+                            }
+
+                            AnimatedVisibility(visible = isCustomTableActive && customScheduleRows.isNotEmpty()) {
+                                CustomScheduleEditorSection(
+                                    rows = customScheduleRows,
+                                    principalAmount = parsedPrincipalInput,
+                                    priorPaidCount = priorPaidCount,
+                                    accentColor = accentColor,
+                                    validationError = customScheduleError,
+                                    onRowAmountChange = { idx, newText ->
+                                        customScheduleRows = customScheduleRows.mapIndexed { i, r ->
+                                            if (i == idx) r.copy(amountText = newText) else r
+                                        }
+                                        customScheduleError = null
+                                        userEditedRate = false
+                                    },
+                                    onRowDateChange = { idx, newDay ->
+                                        customScheduleRows = customScheduleRows.mapIndexed { i, r ->
+                                            if (i == idx) r.copy(dueDateEpochDay = newDay) else r
+                                        }
+                                        if (idx == 0) {
+                                            firstDueDateEpochDay = newDay
+                                        }
+                                    },
+                                    onApplyAmountToFollowing = { idx ->
+                                        val src = customScheduleRows.getOrNull(idx)?.amountText ?: return@CustomScheduleEditorSection
+                                        customScheduleRows = customScheduleRows.mapIndexed { i, r ->
+                                            if (i > idx) r.copy(amountText = src) else r
+                                        }
+                                        customScheduleError = null
+                                        userEditedRate = false
+                                    },
+                                    onAlignDatesMonthly = {
+                                        val base = customScheduleRows.firstOrNull()?.dueDateEpochDay ?: firstDueDateEpochDay
+                                        customScheduleRows = customScheduleRows.mapIndexed { i, r ->
+                                            r.copy(dueDateEpochDay = DateUtils.addMonths(base, i))
+                                        }
+                                    },
+                                    onDistributeEvenly = {
+                                        val n = customScheduleRows.size.coerceAtLeast(1)
+                                        val baseTotal = when {
+                                            customScheduleTotal > 0.0 -> customScheduleTotal
+                                            parsedPrincipalInput > 0.0 -> parsedPrincipalInput
+                                            parsedAmount > 0.0 -> parsedAmount
+                                            else -> 0.0
+                                        }
+                                        if (baseTotal > 0.0) {
+                                            val perRow = MoneyMath.round2Double(baseTotal / n)
+                                            val lastRow = MoneyMath.round2Double((baseTotal - perRow * (n - 1)).coerceAtLeast(0.01))
+                                            customScheduleRows = customScheduleRows.mapIndexed { i, r ->
+                                                r.copy(amountText = formatPlainTurkishDecimal(if (i == n - 1) lastRow else perRow))
+                                            }
+                                            customScheduleError = null
+                                            userEditedRate = false
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -978,18 +1427,29 @@ fun AddDebtSheet(
                         )
 
                         if (selectedPlanType == PlanType.INSTALLMENT &&
-                            amountMode == AmountInputMode.PER_INSTALLMENT &&
                             parsedPrincipalInput > 0.0 &&
-                            parsedAmount > 0.0
+                            (
+                                (amountMode == AmountInputMode.PER_INSTALLMENT && parsedAmount > 0.0) ||
+                                    (customDraftsAllPositive && amountMode != AmountInputMode.PRINCIPAL_WITH_INTEREST)
+                                )
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    val solved = InterestCalculator.solveMonthlyInterestRatePercent(
-                                        principalAmount = parsedPrincipalInput,
-                                        monthlyInstallment = parsedAmount,
-                                        totalTermMonths = parsedTotalTerm,
-                                        includeKkdfBsmv = includeKkdfBsmv,
-                                    )
+                                    val solved = if (customDraftsAllPositive && priorPaidCount == 0) {
+                                        customBreakdownPreview?.monthlyInterestRatePercent
+                                            ?: InterestCalculator.solveMonthlyInterestRateFromSchedule(
+                                                principalAmount = parsedPrincipalInput,
+                                                installmentAmounts = effectiveCustomDrafts.map { it.amount },
+                                                includeKkdfBsmv = includeKkdfBsmv,
+                                            )
+                                    } else {
+                                        InterestCalculator.solveMonthlyInterestRatePercent(
+                                            principalAmount = parsedPrincipalInput,
+                                            monthlyInstallment = parsedAmount,
+                                            totalTermMonths = parsedTotalTerm,
+                                            includeKkdfBsmv = includeKkdfBsmv,
+                                        )
+                                    }
                                     if (solved != null) {
                                         monthlyInterestRateText = String.format(Locale.US, "%.2f", solved)
                                         userEditedRate = false
@@ -1102,7 +1562,7 @@ fun AddDebtSheet(
                         }
                     }
 
-                    if (parsedAmount > 0.0 || isCreditCardPendingMode) {
+                    if (parsedAmount > 0.0 || customDraftsAllPositive || isCreditCardPendingMode) {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = accentColor.copy(alpha = 0.08f),
@@ -1122,7 +1582,7 @@ fun AddDebtSheet(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = "Plan ve Maliyet Özeti",
+                                    text = if (customDraftsAllPositive) "Özel / Kırık Vade Plan Özeti" else "Plan ve Maliyet Özeti",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = accentColor,
@@ -1141,6 +1601,16 @@ fun AddDebtSheet(
                                             "Aylık sürekli dönem: ${maskedCurrency(parsedAmount)}"
                                         selectedPlanType == PlanType.SINGLE_DEADLINE ->
                                             "Tek ödeme: ${maskedCurrency(previewTotal)} • Son tarih: ${DateUtils.formatDateShort(firstDueDateEpochDay)}"
+                                        customDraftsAllPositive && effectiveCustomDrafts.size >= 2 -> {
+                                            val firstAmt = effectiveCustomDrafts.first().amount
+                                            val tail = effectiveCustomDrafts.drop(1)
+                                            val uniformTail = tail.maxOf { it.amount } - tail.minOf { it.amount } <= 0.05
+                                            if (uniformTail && kotlin.math.abs(firstAmt - tail.first().amount) > 0.05) {
+                                                "1. Taksit: ${maskedCurrency(firstAmt)} + ${tail.size} × ${maskedCurrency(tail.first().amount)} = ${maskedCurrency(customScheduleTotal)}"
+                                            } else {
+                                                "${effectiveCustomDrafts.size} özel taksit · Toplam: ${maskedCurrency(customScheduleTotal)}"
+                                            }
+                                        }
                                         else ->
                                             "$parsedRemainingTerm taksit × ${maskedCurrency(previewPerMonth)} = ${maskedCurrency(previewTotal)}"
                                     },
@@ -1163,7 +1633,59 @@ fun AddDebtSheet(
                                 }
 
                                 val activeLoanPreview = forwardLoanSummary ?: reverseLoanSummary
-                                if (activeLoanPreview != null && activeLoanPreview.totalCostAllTerms > 0.01) {
+                                if (customBreakdownPreview != null && customBreakdownPreview.hasInterestData && customBreakdownPreview.totalInterestAndTax > 0.01) {
+                                    HorizontalDivider(color = accentColor.copy(alpha = 0.16f))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column {
+                                            Text(
+                                                text = "Ana Para",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Text(
+                                                text = maskedCurrency(customBreakdownPreview.principalTotal, false),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                text = "Net Faiz",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Text(
+                                                text = maskedCurrency(customBreakdownPreview.netInterestTotal, false),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = vade.dueSoon,
+                                            )
+                                        }
+                                        if (includeKkdfBsmv && customBreakdownPreview.totalTax > 0.01) {
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                Text(
+                                                    text = "KKDF + BSMV",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                Text(
+                                                    text = maskedCurrency(customBreakdownPreview.totalTax, false),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = vade.overdue,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = "Gerçek toplam geri ödeme: ${maskedCurrency(customBreakdownPreview.grandTotal, false)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else if (activeLoanPreview != null && activeLoanPreview.totalCostAllTerms > 0.01) {
                                     HorizontalDivider(color = accentColor.copy(alpha = 0.16f))
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),

@@ -678,14 +678,16 @@ fun EditDebtSheet(
                                         .horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    AmountInputMode.entries.forEach { mode ->
-                                        FilterChip(
-                                            selected = amountInputMode == mode,
-                                            onClick = { amountInputMode = mode },
-                                            label = { Text(mode.titleTr) },
-                                            modifier = Modifier.testTag("edit_debt_amt_mode_${mode.name.lowercase(Locale.US)}"),
-                                        )
-                                    }
+                                    AmountInputMode.entries
+                                        .filter { it != AmountInputMode.CUSTOM_SCHEDULE }
+                                        .forEach { mode ->
+                                            FilterChip(
+                                                selected = amountInputMode == mode,
+                                                onClick = { amountInputMode = mode },
+                                                label = { Text(mode.titleTr) },
+                                                modifier = Modifier.testTag("edit_debt_amt_mode_${mode.name.lowercase(Locale.US)}"),
+                                            )
+                                        }
                                 }
                             }
 

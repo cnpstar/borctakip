@@ -39,10 +39,12 @@ import com.example.data.model.AppThemeMode
 import com.example.data.model.BillingCycleMode
 import com.example.data.model.BiometricRelockTimeout
 import com.example.data.model.CreditCardStatementMode
+import com.example.data.model.CustomInstallmentDraft
 import com.example.data.model.CustomTagColor
 import com.example.data.model.CustomTagItem
 import com.example.data.model.DebtCategory
 import com.example.data.model.DebtWithInstallments
+import com.example.data.model.InstallmentEditPatch
 import com.example.data.model.DecryptedVaultItem
 import com.example.data.model.EvaluatedSavingsAsset
 import com.example.data.model.ExchangeRateState
@@ -731,6 +733,7 @@ class VadePlanViewModel(
         priorPaidInstallments: Int = 0,
         creditCardStatementMode: CreditCardStatementMode = CreditCardStatementMode.PENDING_STATEMENT,
         isAutoPay: Boolean = false,
+        customInstallments: List<CustomInstallmentDraft> = emptyList(),
         onComplete: () -> Unit = {},
     ) {
         viewModelScope.launch {
@@ -756,11 +759,17 @@ class VadePlanViewModel(
                 originalTermMonths = originalTermMonths,
                 priorPaidInstallments = priorPaidInstallments,
                 creditCardStatementMode = creditCardStatementMode,
+                customInstallments = customInstallments,
             )
-            val createdAmount = when (amountInputMode) {
-                AmountInputMode.PER_INSTALLMENT -> amountValue * installmentCount.coerceAtLeast(1)
-                AmountInputMode.PRINCIPAL_WITH_INTEREST -> principalAmount.takeIf { it > 0.0 } ?: amountValue
-                AmountInputMode.TOTAL_DEBT -> amountValue
+            val createdAmount = if (customInstallments.isNotEmpty()) {
+                customInstallments.sumOf { it.amount.coerceAtLeast(0.0) }
+            } else {
+                when (amountInputMode) {
+                    AmountInputMode.PER_INSTALLMENT -> amountValue * installmentCount.coerceAtLeast(1)
+                    AmountInputMode.PRINCIPAL_WITH_INTEREST -> principalAmount.takeIf { it > 0.0 } ?: amountValue
+                    AmountInputMode.TOTAL_DEBT,
+                    AmountInputMode.CUSTOM_SCHEDULE -> amountValue
+                }
             }.coerceAtLeast(0.0)
             _feedbackEvents.tryEmit(
                 FinancialFeedbackEvent.DebtCreated(
@@ -772,6 +781,22 @@ class VadePlanViewModel(
             ReminderScheduler.scheduleDailyCheck(appContext, settings)
             VadePlanWidgetProvider.requestUpdate(appContext)
             onComplete()
+        }
+    }
+
+    fun updateInstallmentsBatch(
+        debtId: Long,
+        patches: List<InstallmentEditPatch>,
+        onComplete: (Boolean) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            val ok = repository.updateInstallmentsBatch(debtId, patches)
+            if (ok) {
+                val settings = repository.getReminderSettingsOnce()
+                ReminderScheduler.scheduleDailyCheck(appContext, settings)
+                VadePlanWidgetProvider.requestUpdate(appContext)
+            }
+            onComplete(ok)
         }
     }
 
@@ -831,7 +856,8 @@ class VadePlanViewModel(
                             request.scheduleAmountValue * request.scheduleInstallmentCount.coerceAtLeast(1)
                         AmountInputMode.PRINCIPAL_WITH_INTEREST ->
                             request.principalAmount.takeIf { it > 0.0 } ?: request.scheduleAmountValue
-                        AmountInputMode.TOTAL_DEBT -> request.scheduleAmountValue
+                        AmountInputMode.TOTAL_DEBT,
+                        AmountInputMode.CUSTOM_SCHEDULE -> request.scheduleAmountValue
                     }
                     val delta = estimatedNewRemaining - previousRemaining
                     if (delta > 0.5) {
