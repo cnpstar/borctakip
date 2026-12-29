@@ -1,7 +1,7 @@
 package com.example.data.network
 
 object CloudSyncConfig {
-    const val BASE_URL = "https://vadeplan-web-83295143232.europe-west2.run.app"
+    const val BASE_URL = "https://vadeplan-web.cloud.run"
 
     fun normalizeBaseUrl(raw: String?): String {
         val candidate = raw?.trim().orEmpty().trimEnd('/')

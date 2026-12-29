@@ -199,7 +199,7 @@ export function LoginGate({
           <VadePlanLogo size={48} />
           <div>
             <h1 style={{ margin: 0, fontSize: '1.35rem', fontWeight: 800, letterSpacing: '-0.02em' }}>
-              VadePlan Web
+              VadePlan
             </h1>
             <p style={{ margin: '2px 0 0', fontSize: '0.84rem', color: 'var(--on-surface-variant)' }}>
               Kişisel finans &amp; canlı senkronizasyon paneli

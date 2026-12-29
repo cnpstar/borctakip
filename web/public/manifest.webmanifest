@@ -1,0 +1,13 @@
+{
+  "name": "VadePlan",
+  "short_name": "VadePlan",
+  "description": "Ödeme, borç ve vade takibi",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#07282B",
+  "theme_color": "#0F4C50",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/vadeplan-icon.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

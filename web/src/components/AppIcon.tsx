@@ -2,36 +2,69 @@ import React, { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 
 export function VadePlanLogo({ size = 40 }: { size?: number }) {
-  const gradId = useId();
+  const rawId = useId();
+  const id = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const clipId = `vp-clip-${id}`;
+  const bgId = `vp-bg-${id}`;
+  const glowId = `vp-glow-${id}`;
+  const shieldFillId = `vp-sf-${id}`;
+  const shieldStrokeId = `vp-ss-${id}`;
+  const checkStrokeId = `vp-cs-${id}`;
   return (
     <svg
       width={size}
       height={size}
-      viewBox="0 0 64 64"
+      viewBox="0 0 108 108"
       fill="none"
       aria-hidden="true"
       style={{ flexShrink: 0 }}
     >
       <defs>
-        <linearGradient id={gradId} x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="var(--hero-start, #0C4244)" />
-          <stop offset="100%" stopColor="var(--secondary, #158062)" />
+        <clipPath id={clipId}>
+          <rect width="108" height="108" rx="24" />
+        </clipPath>
+        <linearGradient id={bgId} x1="0" y1="0" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#07282B" />
+          <stop offset="0.52" stopColor="#0F4C50" />
+          <stop offset="1" stopColor="#196E72" />
+        </linearGradient>
+        <radialGradient id={glowId} cx="54" cy="48" r="42" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#2DD4BF" stopOpacity="0.19" />
+          <stop offset="1" stopColor="#2DD4BF" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id={shieldFillId} x1="29" y1="23" x2="79" y2="84" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#FFFFFF" stopOpacity="0.1" />
+          <stop offset="1" stopColor="#10B981" stopOpacity="0.04" />
+        </linearGradient>
+        <linearGradient id={shieldStrokeId} x1="29" y1="23" x2="79" y2="84" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#FFFDF5" />
+          <stop offset="1" stopColor="#F5C451" />
+        </linearGradient>
+        <linearGradient id={checkStrokeId} x1="39" y1="65" x2="70" y2="39" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#34D399" />
+          <stop offset="1" stopColor="#FDE68A" />
         </linearGradient>
       </defs>
-      <rect width="64" height="64" rx="17" fill={`url(#${gradId})`} />
-      <path
-        d="M32 13L18 19v11c0 10.2 6.1 19.6 14 23 7.9-3.4 14-12.8 14-23V19L32 13z"
-        stroke="#FFFFFF"
-        strokeWidth="3.5"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M25.5 32.5l4.5 4.5 9-10"
-        stroke="#F5BF61"
-        strokeWidth="3.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+      <g clipPath={`url(#${clipId})`}>
+        <rect width="108" height="108" fill={`url(#${bgId})`} />
+        <path d="M0,0 L72,0 L28,108 L0,108 Z" fill="#FFFFFF" fillOpacity="0.095" />
+        <circle cx="54" cy="48" r="42" fill={`url(#${glowId})`} />
+        <path
+          d="M54,23 C65,27.2 74,28.5 79,29.3 L79,51 C79,66.2 68.4,77.6 54,84 C39.6,77.6 29,66.2 29,51 L29,29.3 C34,28.5 43,27.2 54,23 Z"
+          fill={`url(#${shieldFillId})`}
+          stroke={`url(#${shieldStrokeId})`}
+          strokeWidth="3.2"
+        />
+        <path
+          d="M39.5,47.5 L51.5,64.5 L69.5,39.5"
+          fill="none"
+          stroke={`url(#${checkStrokeId})`}
+          strokeWidth="7.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle cx="71.5" cy="33" r="4.2" fill="#F5C451" />
+      </g>
     </svg>
   );
 }
