@@ -421,6 +421,25 @@ export function LoginGate({
             </button>
           </form>
         )}
+
+        <div
+          style={{
+            marginTop: 18,
+            paddingTop: 12,
+            borderTop: '1px solid var(--outline-variant)',
+            textAlign: 'center',
+            fontSize: '0.76rem',
+            color: 'var(--on-surface-variant)',
+          }}
+        >
+          <a href="/privacy" style={{ color: 'var(--primary)', textDecoration: 'none', fontWeight: 600 }}>
+            Gizlilik Politikası
+          </a>
+          <span style={{ margin: '0 8px' }}>·</span>
+          <a href="/terms" style={{ color: 'var(--primary)', textDecoration: 'none', fontWeight: 600 }}>
+            Kullanım Koşulları
+          </a>
+        </div>
       </div>
     </main>
   );

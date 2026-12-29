@@ -967,6 +967,24 @@ function serveSpa(_req, res) {
   res.status(503).send('VadePlan web build (dist/index.html) not found.');
 }
 
+app.get('/privacy', (_req, res) => {
+  const p = path.join(distDir, 'privacy.html');
+  if (existsSync(p)) {
+    res.sendFile(p);
+    return;
+  }
+  res.status(404).send('Privacy policy not found.');
+});
+
+app.get('/terms', (_req, res) => {
+  const p = path.join(distDir, 'terms.html');
+  if (existsSync(p)) {
+    res.sendFile(p);
+    return;
+  }
+  res.status(404).send('Terms of service not found.');
+});
+
 app.get('/v/:appCode', serveSpa);
 app.get('/{*splat}', serveSpa);
 

@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#0F4C50" />
+    <title>Gizlilik Politikası — VadePlan</title>
+    <link rel="icon" type="image/svg+xml" href="/vadeplan-icon.svg" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/vadeplan-icon.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <style>
+      :root {
+        --bg: #f3f7f6;
+        --card: #ffffff;
+        --text: #102a2c;
+        --muted: #4b6769;
+        --border: #d5e2e0;
+        --brand: #0f4c50;
+        --brand-light: #e2f1ef;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #07191b;
+          --card: #0e2629;
+          --text: #e6f2f1;
+          --muted: #98b4b2;
+          --border: #1e3d40;
+          --brand: #2dd4bf;
+          --brand-light: #13383c;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Plus Jakarta Sans", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.65;
+        padding: 32px 16px 64px;
+      }
+      .wrap {
+        max-width: 760px;
+        margin: 0 auto;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 20px;
+        padding: 32px 28px;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        margin-bottom: 24px;
+        padding-bottom: 18px;
+        border-bottom: 1px solid var(--border);
+      }
+      .header img {
+        width: 48px;
+        height: 48px;
+        border-radius: 12px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 1.45rem;
+        line-height: 1.25;
+      }
+      .sub {
+        margin: 2px 0 0;
+        font-size: 0.85rem;
+        color: var(--muted);
+      }
+      h2 {
+        margin: 24px 0 8px;
+        font-size: 1.05rem;
+        color: var(--brand);
+      }
+      p, ul {
+        margin: 0 0 12px;
+        font-size: 0.94rem;
+      }
+      ul {
+        padding-left: 20px;
+      }
+      li {
+        margin-bottom: 6px;
+      }
+      .en-box {
+        margin-top: 28px;
+        padding: 16px 18px;
+        border-radius: 12px;
+        background: var(--brand-light);
+        font-size: 0.88rem;
+      }
+      .en-box h2 {
+        margin-top: 0;
+      }
+      .footer {
+        margin-top: 28px;
+        padding-top: 16px;
+        border-top: 1px solid var(--border);
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        justify-content: space-between;
+        font-size: 0.86rem;
+      }
+      a {
+        color: var(--brand);
+        text-decoration: none;
+        font-weight: 600;
+      }
+      a:hover {
+        text-decoration: underline;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="wrap">
+      <div class="header">
+        <img src="/vadeplan-icon.svg" alt="VadePlan logosu" />
+        <div>
+          <h1>Gizlilik Politikası</h1>
+          <p class="sub">VadePlan · Son güncelleme: 29 Aralık 2026</p>
+        </div>
+      </div>
+
+      <h2>1. Uygulama Hakkında</h2>
+      <p>
+        VadePlan, kullanıcıların kendi borçlarını, taksit planlarını, sigorta poliçelerini, gelirlerini,
+        varlıklarını, hedeflerini ve kişisel kayıtlarını Android uygulaması ile web paneli arasında
+        gerçek zamanlı olarak yönetmesini sağlayan kişisel bir finans takip uygulamasıdır.
+      </p>
+
+      <h2>2. Toplanan ve Kullanılan Veriler</h2>
+      <ul>
+        <li>
+          <strong>Google ile Giriş Bilgileri:</strong> Kimlik doğrulama ve kasa eşleştirmesi için
+          yalnızca Google hesap kimliği (UID) ve e-posta adresi kullanılır. Google Drive, Gmail,
+          Rehber veya başka ek Google izinleri talep edilmez.
+        </li>
+        <li>
+          <strong>Kullanıcı Finans Kayıtları:</strong> Uygulamaya veya web paneline kendi girdiğiniz
+          borç, taksit, poliçe, gelir, varlık, hedef, kişi ve tema/kişiselleştirme ayarları yalnızca
+          sizin cihazlarınız arasında senkronize edilmek üzere saklanır.
+        </li>
+      </ul>
+
+      <h2>3. Verilerin Paylaşımı ve Güvenliği</h2>
+      <ul>
+        <li>Verileriniz üçüncü taraflara <strong>satılmaz</strong>, kiralanmaz veya reklam amaçlı paylaşılmaz.</li>
+        <li>
+          Web erişimi iki aşamalı korunur: Google ile giriş ve Android uygulamanızda 30 saniyede bir
+          yenilenen 6 haneli TOTP doğrulama kodu.
+        </li>
+        <li>
+          Her uygulama kurulumu tek bir Google hesabına bağlanır. Android uygulamasından tek dokunuşla
+          aktif web oturumlarını sonlandırabilir veya doğrulama anahtarını yenileyebilirsiniz.
+        </li>
+      </ul>
+
+      <h2>4. Veri Silme ve İletişim</h2>
+      <p>
+        Kayıtlarınızı istediğiniz zaman uygulama içinden veya web panelinden silebilirsiniz.
+        Gizlilik veya veri silme talepleriniz için bizimle iletişime geçebilirsiniz:
+        <a href="mailto:porselennn@gmail.com">porselennn@gmail.com</a>
+      </p>
+
+      <section class="en-box" lang="en">
+        <h2>English Summary (Privacy Policy)</h2>
+        <p>
+          VadePlan is a personal finance companion that syncs user-entered debts, installments,
+          insurance policies, income, assets, goals, and preferences between the Android app and
+          this web interface. When signing in with Google, VadePlan only accesses your basic Google
+          account identifier (UID) and email address to bind your private vault. No additional Google
+          scopes are requested, and user data is never sold or shared with third parties. Access is
+          protected by a 6-digit rotating TOTP code generated in the Android app, with instant
+          session revocation. Contact: <a href="mailto:porselennn@gmail.com">porselennn@gmail.com</a>.
+        </p>
+      </section>
+
+      <div class="footer">
+        <a href="/">&larr; VadePlan'a Dön</a>
+        <a href="/terms">Kullanım Koşulları</a>
+      </div>
+    </main>
+  </body>
+</html>
