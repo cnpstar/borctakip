@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Savings
@@ -315,6 +316,7 @@ fun VadePlanApp(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val webSyncState by viewModel.webSyncState.collectAsStateWithLifecycle()
 
     val biometricAvailable = remember(context) { BiometricAuthHelper.canAuthenticate(context) }
     val lockController = viewModel.lockController
@@ -1447,6 +1449,13 @@ fun VadePlanApp(
                     showSettingsHub = false
                     settingsInitialSection = null
                 },
+                webSyncState = webSyncState,
+                onEnableWebAccess = viewModel::enableWebAccess,
+                onSyncWebNow = viewModel::syncNow,
+                onToggleWebAccess = viewModel::toggleWebAccess,
+                onRotateWebTotpSecret = viewModel::rotateWebTotpSecret,
+                onRevokeAllWebSessions = viewModel::revokeAllWebSessions,
+                onRefreshWebStatus = viewModel::refreshWebStatus,
             )
         }
         AppOverlay.VAULT -> {
@@ -1637,6 +1646,25 @@ fun VadePlanApp(
                                             },
                                             tint = if (privacyOn) {
                                                 MaterialTheme.colorScheme.tertiary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            hasNotificationPermission =
+                                                ReminderNotificationHelper.hasNotificationPermission(context)
+                                            settingsInitialSection = SettingsSection.WEB_ACCESS
+                                            showSettingsHub = true
+                                        },
+                                        modifier = Modifier.testTag("topbar_web_sync_btn"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Devices,
+                                            contentDescription = "Web Erişimi & AUTH Kodu",
+                                            tint = if (webSyncState.webAccessEnabled && webSyncState.liveConnected) {
+                                                LocalVadeColors.current.paid
                                             } else {
                                                 MaterialTheme.colorScheme.onSurfaceVariant
                                             },

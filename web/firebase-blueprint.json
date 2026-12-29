@@ -1,0 +1,144 @@
+{
+  "databaseId": "vadeplan-db",
+  "projectId": "athletic-rex-r6t0w",
+  "region": "europe-west2",
+  "entities": {
+    "DeviceRegistry": {
+      "title": "DeviceRegistry",
+      "description": "Server-managed device pairing registry keyed by VP-XXXX-XXXX appCode. Stores hashed device token, RFC 6238 TOTP secret, lockout state, and pending Android UI preferences.",
+      "type": "object",
+      "properties": {
+        "appCode": { "type": "string", "description": "Unambiguous pairing code matching VP-XXXX-XXXX." },
+        "deviceName": { "type": "string", "description": "Optional human-readable device name." },
+        "totpSecretBase32": { "type": "string", "description": "20-byte random Base32 secret (no padding) for RFC 6238 HMAC-SHA1 6-digit TOTP." },
+        "deviceTokenHash": { "type": "string", "description": "SHA-256 hex digest of the Android device bearer token." },
+        "webAccessEnabled": { "type": "boolean", "description": "Kill switch controlled from Android." },
+        "ownerUid": { "type": ["string", "null"], "description": "Bound Firebase Auth UID after first successful TOTP verification." },
+        "ownerEmail": { "type": "string", "description": "Email of the bound Google account." },
+        "lastUsedTotpStep": { "type": "integer", "description": "Last accepted 30s TOTP step index for anti-replay enforcement." },
+        "failedAttempts": { "type": "integer", "description": "Failed TOTP attempts within the current window." },
+        "failedWindowStartMs": { "type": "integer", "description": "Start epoch ms of the 10-minute brute-force window." },
+        "lockedUntilMs": { "type": "integer", "description": "Epoch ms until which TOTP verification is locked out (15m after 5 failures)." },
+        "lastSyncAtMs": { "type": "integer", "description": "Epoch ms of the latest device sync push." },
+        "pendingPreferences": { "type": ["object", "null"], "description": "Android preferences staged before web account pairing." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "appCode",
+        "totpSecretBase32",
+        "deviceTokenHash",
+        "webAccessEnabled",
+        "lastUsedTotpStep",
+        "failedAttempts",
+        "failedWindowStartMs",
+        "lockedUntilMs"
+      ]
+    },
+    "VaultLink": {
+      "title": "VaultLink",
+      "description": "Active TOTP-verified link binding a Firebase Auth UID to a single appCode.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Firebase Auth UID (matches document ID)." },
+        "appCode": { "type": "string", "description": "Paired device appCode (VP-XXXX-XXXX)." },
+        "linkedEmail": { "type": "string", "description": "Google account email." },
+        "revoked": { "type": "boolean", "description": "True when revoked by Android, TOTP rotation, access toggle, or web logout." },
+        "totpVerifiedUntil": { "type": "string", "format": "date-time", "description": "Timestamp until which web Firestore access is valid (12h window)." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "appCode", "revoked", "totpVerifiedUntil"]
+    },
+    "FinancialRecord": {
+      "title": "FinancialRecord",
+      "description": "Synchronized financial domain record keyed by ${appCode}__${syncKey}.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Bound Firebase Auth UID (empty string until first web pairing)." },
+        "appCode": { "type": "string", "description": "Source device appCode (VP-XXXX-XXXX)." },
+        "syncKey": { "type": "string", "description": "Stable client key matching /^[a-zA-Z0-9_-]{1,80}$/." },
+        "entityType": {
+          "type": "string",
+          "enum": ["DEBT", "POLICY", "INCOME", "ASSET", "GOAL", "LEDGER"]
+        },
+        "payload": { "type": "object", "description": "Entity payload with KKDF/BSMV fields prohibited/stripped." },
+        "deleted": { "type": "boolean", "description": "Tombstone marker for soft deletes." },
+        "source": { "type": "string", "enum": ["android", "web"] },
+        "updatedAtMs": { "type": "integer", "description": "Client/server epoch ms used for last-write-wins conflict resolution." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "appCode", "syncKey", "entityType", "payload", "deleted", "source", "updatedAtMs"]
+    },
+    "AppPreferences": {
+      "title": "AppPreferences",
+      "description": "Synchronized UI preferences (theme, palette, density, font scale, decimals, privacy mode, mask style, module visibility) keyed by ownerId.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Firebase Auth UID (matches document ID)." },
+        "appCode": { "type": "string", "description": "Paired device appCode (VP-XXXX-XXXX)." },
+        "themeMode": { "type": "string", "enum": ["SYSTEM", "LIGHT", "DARK", "AMOLED"] },
+        "accentPalette": {
+          "type": "string",
+          "enum": [
+            "PETROL_EMERALD",
+            "BOSPHORUS_NAVY",
+            "EMERALD_VAULT",
+            "BURGUNDY_RESERVE",
+            "AMBER_GOLD",
+            "OBSIDIAN_GRAPHITE"
+          ]
+        },
+        "uiDensity": { "type": "string", "enum": ["COMPACT", "STANDARD", "SPACIOUS"] },
+        "fontScale": { "type": "string", "enum": ["SMALL", "STANDARD", "LARGE", "EXTRA_LARGE"] },
+        "showDecimals": { "type": "boolean" },
+        "privacyMode": { "type": "boolean" },
+        "privacyMaskStyle": { "type": "string", "enum": ["DOTS", "ASTERISKS", "LABEL"] },
+        "moduleVisibility": {
+          "type": "object",
+          "properties": {
+            "showPersonalLedger": { "type": "boolean" },
+            "showSavingsAssets": { "type": "boolean" },
+            "showAnnualExpenses": { "type": "boolean" }
+          },
+          "required": ["showPersonalLedger", "showSavingsAssets", "showAnnualExpenses"],
+          "additionalProperties": false
+        },
+        "source": { "type": "string", "enum": ["android", "web"] },
+        "updatedAtMs": { "type": "integer", "description": "Epoch ms for last-write-wins preference sync." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "appCode",
+        "themeMode",
+        "accentPalette",
+        "uiDensity",
+        "fontScale",
+        "showDecimals",
+        "privacyMode",
+        "privacyMaskStyle",
+        "moduleVisibility",
+        "source",
+        "updatedAtMs"
+      ]
+    }
+  },
+  "firestore": {
+    "/device_registry/{appCode}": {
+      "schema": { "$ref": "#/entities/DeviceRegistry" },
+      "description": "Server-only collection accessed via Admin SDK."
+    },
+    "/vault_links/{ownerId}": {
+      "schema": { "$ref": "#/entities/VaultLink" },
+      "description": "Per-user active TOTP verification state."
+    },
+    "/financial_records/{recordId}": {
+      "schema": { "$ref": "#/entities/FinancialRecord" },
+      "description": "Bi-directional synced records; document ID is ${appCode}__${syncKey}."
+    },
+    "/app_preferences/{ownerId}": {
+      "schema": { "$ref": "#/entities/AppPreferences" },
+      "description": "Per-user synchronized UI preferences."
+    }
+  }
+}

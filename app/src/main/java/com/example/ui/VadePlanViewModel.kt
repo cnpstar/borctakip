@@ -90,9 +90,12 @@ import com.example.data.model.VaultCategory
 import com.example.data.model.VaultItemEntity
 import com.example.data.network.AiAdviceFocus
 import com.example.data.network.AiFinancialReport
+import com.example.data.network.CloudSyncConfig
+import com.example.data.network.CloudSyncService
 import com.example.data.network.GeminiFinancialService
 import com.example.data.repository.DebtRepository
 import com.example.data.repository.InstallmentToggleOutcome
+import com.example.data.sync.CloudSyncManager
 import com.example.notifications.ReminderNotificationHelper
 import com.example.notifications.ReminderScheduler
 import com.example.security.BiometricAuthHelper
@@ -101,15 +104,20 @@ import com.example.security.EncryptedBackupManager
 import com.example.ui.components.FinancialFeedbackEvent
 import com.example.widget.VadePlanWidgetProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -149,6 +157,21 @@ sealed interface GeminiKeyTestState {
     data class Success(val models: List<String>, val recommendedModel: String) : GeminiKeyTestState
     data class Failure(val message: String) : GeminiKeyTestState
 }
+
+data class WebSyncUiState(
+    val isRegistered: Boolean = false,
+    val appCode: String = "",
+    val webUrl: String = "",
+    val totpSecret: String = "",
+    val webAccessEnabled: Boolean = false,
+    val linkedEmail: String = "",
+    val liveConnected: Boolean = false,
+    val lastSyncMillis: Long = 0L,
+    val isLoading: Boolean = false,
+    val isSyncing: Boolean = false,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+)
 
 data class CategoryBreakdownItem(
     val category: DebtCategory,
@@ -337,6 +360,13 @@ class VadePlanViewModel(
     private val _feedbackEvents = MutableSharedFlow<FinancialFeedbackEvent>(extraBufferCapacity = 8)
     val feedbackEvents: SharedFlow<FinancialFeedbackEvent> = _feedbackEvents.asSharedFlow()
     private val aiReportParseCache = ConcurrentHashMap<Long, Pair<String, AiFinancialReport?>>()
+    private val cloudSyncService = CloudSyncService()
+    private val cloudSyncManager = CloudSyncManager(repository, cloudSyncService)
+    private val _webSyncState = MutableStateFlow(WebSyncUiState())
+    val webSyncState: StateFlow<WebSyncUiState> = _webSyncState.asStateFlow()
+    private var sseCancelAction: (() -> Unit)? = null
+    private var sseSupervisorJob: Job? = null
+    private var cloudPushJob: Job? = null
 
     private val categoryFilter = MutableStateFlow<DebtCategory?>(null)
     private val incomeCategoryFilter = MutableStateFlow<IncomeCategory?>(null)
@@ -604,6 +634,53 @@ class VadePlanViewModel(
                 )
             }
             refreshExchangeRates()
+        }
+        viewModelScope.launch {
+            repository.webSyncPreferences.collect { prefs ->
+                val baseUrl = CloudSyncConfig.normalizeBaseUrl(prefs.baseUrlOverride)
+                val secretPlain = repository.decryptWebSyncSecret(prefs.encryptedTotpSecret)
+                val current = _webSyncState.value
+                _webSyncState.value = current.copy(
+                    isRegistered = prefs.isRegistered,
+                    appCode = prefs.appCode,
+                    webUrl = if (prefs.appCode.isNotBlank()) CloudSyncConfig.webUrlForApp(prefs.appCode, baseUrl) else "",
+                    totpSecret = secretPlain,
+                    webAccessEnabled = prefs.webAccessEnabled,
+                    linkedEmail = prefs.linkedEmail,
+                    lastSyncMillis = prefs.lastSyncAtMillis,
+                )
+                if (prefs.isRegistered && prefs.webAccessEnabled && prefs.appCode.isNotBlank()) {
+                    startSseIfNeeded(baseUrl, prefs.appCode, repository.decryptWebSyncSecret(prefs.encryptedDeviceToken))
+                } else {
+                    stopSse()
+                }
+            }
+        }
+        viewModelScope.launch {
+            // Observe all synced entities & personalization prefs and debounce pushes cleanly
+            combine(
+                repository.debtsWithInstallments,
+                repository.allAnnualExpenses,
+                repository.allIncomes,
+                repository.allSavingsAssets,
+                combine(
+                    repository.allSavingsGoals,
+                    repository.allPersonalLedger,
+                    repository.personalizationPreferences,
+                    repository.securityPreferences,
+                ) { goals, ledger, pers, sec ->
+                    listOf<Any>(goals, ledger, pers, sec.privacyModeEnabled)
+                },
+            ) { debts, policies, incomes, assets, tail ->
+                Triple(debts.size + policies.size + incomes.size + assets.size, tail.hashCode(), debts.hashCode() xor policies.hashCode() xor incomes.hashCode() xor assets.hashCode())
+            }
+                .distinctUntilChanged()
+                .drop(1) // Skip initial cold load snapshot
+                .collect {
+                    if (!cloudSyncManager.applyingRemoteChange.get()) {
+                        scheduleCloudPush()
+                    }
+                }
         }
     }
 
@@ -939,6 +1016,7 @@ class VadePlanViewModel(
     fun deleteSavingsAsset(assetId: Long) {
         viewModelScope.launch {
             repository.deleteSavingsAsset(assetId)
+            scheduleDeletionTombstone(CloudSyncManager.ENTITY_ASSET, assetId)
         }
     }
 
@@ -1461,6 +1539,7 @@ class VadePlanViewModel(
     fun deleteDebt(debtId: Long) {
         viewModelScope.launch {
             repository.deleteDebt(debtId)
+            scheduleDeletionTombstone(CloudSyncManager.ENTITY_DEBT, debtId)
             VadePlanWidgetProvider.requestUpdate(appContext)
         }
     }
@@ -1524,6 +1603,7 @@ class VadePlanViewModel(
     fun deleteIncome(incomeId: Long) {
         viewModelScope.launch {
             repository.deleteIncome(incomeId)
+            scheduleDeletionTombstone(CloudSyncManager.ENTITY_INCOME, incomeId)
         }
     }
 
@@ -1582,6 +1662,7 @@ class VadePlanViewModel(
     fun deleteSavingsGoal(goalId: Long) {
         viewModelScope.launch {
             repository.deleteSavingsGoal(goalId)
+            scheduleDeletionTombstone(CloudSyncManager.ENTITY_GOAL, goalId)
         }
     }
 
@@ -1641,6 +1722,7 @@ class VadePlanViewModel(
     fun deletePersonalLedger(entryId: Long) {
         viewModelScope.launch {
             repository.deletePersonalLedger(entryId)
+            scheduleDeletionTombstone(CloudSyncManager.ENTITY_LEDGER, entryId)
         }
     }
 
@@ -1804,6 +1886,7 @@ class VadePlanViewModel(
     fun deleteAnnualExpense(expenseId: Long) {
         viewModelScope.launch {
             repository.deleteAnnualExpense(expenseId)
+            scheduleDeletionTombstone(CloudSyncManager.ENTITY_POLICY, expenseId)
         }
     }
 
@@ -2485,6 +2568,319 @@ class VadePlanViewModel(
                 }
             }
         }
+    }
+
+    // =========================================================================
+    // Web Access, TOTP Identity & Real-Time Cloud Sync
+    // =========================================================================
+
+    fun enableWebAccess() {
+        viewModelScope.launch {
+            _webSyncState.value = _webSyncState.value.copy(
+                isLoading = true,
+                errorMessage = null,
+                statusMessage = null,
+            )
+            val existingPrefs = repository.getWebSyncPreferencesOnce()
+            val baseUrl = CloudSyncConfig.normalizeBaseUrl(existingPrefs.baseUrlOverride)
+            val existingToken = repository.decryptWebSyncSecret(existingPrefs.encryptedDeviceToken)
+            val regRes = cloudSyncService.registerDevice(
+                baseUrl = baseUrl,
+                existingAppCode = existingPrefs.appCode.takeIf { it.isNotBlank() },
+                existingDeviceToken = existingToken.takeIf { it.isNotBlank() },
+            )
+            regRes.fold(
+                onSuccess = { reg ->
+                    val tokenToSave = reg.deviceToken.ifBlank { existingToken }
+                    repository.saveWebSyncIdentity(
+                        appCode = reg.appCode,
+                        totpSecretPlain = reg.totpSecretBase32,
+                        deviceTokenPlain = tokenToSave,
+                        webAccessEnabled = true,
+                        linkedEmail = reg.linkedEmail,
+                    )
+                    _webSyncState.value = _webSyncState.value.copy(
+                        isRegistered = true,
+                        appCode = reg.appCode,
+                        webUrl = reg.webUrl,
+                        totpSecret = reg.totpSecretBase32,
+                        webAccessEnabled = true,
+                        linkedEmail = reg.linkedEmail,
+                        isLoading = false,
+                        isSyncing = true,
+                        statusMessage = "Web kimliği hazırlandı, mevcut kayıtlar eşitleniyor...",
+                    )
+                    val pushRes = cloudSyncManager.pushAll(baseUrl, reg.appCode, tokenToSave)
+                    pushRes.fold(
+                        onSuccess = { pushed ->
+                            _webSyncState.value = _webSyncState.value.copy(
+                                isSyncing = false,
+                                lastSyncMillis = pushed.serverTimeMs,
+                                statusMessage = "${pushed.pushed} kayıt web ile eşitlendi.",
+                                errorMessage = null,
+                            )
+                        },
+                        onFailure = { err ->
+                            _webSyncState.value = _webSyncState.value.copy(
+                                isSyncing = false,
+                                errorMessage = "İlk eşitleme başarısız: ${err.message ?: "Bağlantı hatası"}",
+                            )
+                        },
+                    )
+                    startSseIfNeeded(baseUrl, reg.appCode, tokenToSave)
+                },
+                onFailure = { err ->
+                    _webSyncState.value = _webSyncState.value.copy(
+                        isLoading = false,
+                        errorMessage = err.message ?: "Web erişimi etkinleştirilemedi.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun syncNow() {
+        viewModelScope.launch {
+            val prefs = repository.getWebSyncPreferencesOnce()
+            if (!prefs.isRegistered) {
+                enableWebAccess()
+                return@launch
+            }
+            val baseUrl = CloudSyncConfig.normalizeBaseUrl(prefs.baseUrlOverride)
+            val token = repository.decryptWebSyncSecret(prefs.encryptedDeviceToken)
+            if (token.isBlank()) return@launch
+            _webSyncState.value = _webSyncState.value.copy(isSyncing = true, errorMessage = null, statusMessage = null)
+            val pullRes = cloudSyncManager.pullAndApply(baseUrl, prefs.appCode, token, prefs.lastPullAtMillis)
+            val pushRes = cloudSyncManager.pushAll(baseUrl, prefs.appCode, token)
+            pushRes.fold(
+                onSuccess = { pushed ->
+                    val pulledCount = pullRes.getOrDefault(0)
+                    _webSyncState.value = _webSyncState.value.copy(
+                        isSyncing = false,
+                        lastSyncMillis = pushed.serverTimeMs,
+                        statusMessage = "Eşitleme tamamlandı (${pushed.pushed} gönderildi, $pulledCount alındı).",
+                        errorMessage = null,
+                    )
+                },
+                onFailure = { err ->
+                    _webSyncState.value = _webSyncState.value.copy(
+                        isSyncing = false,
+                        errorMessage = err.message ?: "Eşitleme sırasında hata oluştu.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun toggleWebAccess(enabled: Boolean) {
+        viewModelScope.launch {
+            val prefs = repository.getWebSyncPreferencesOnce()
+            if (!prefs.isRegistered) {
+                if (enabled) enableWebAccess()
+                return@launch
+            }
+            val baseUrl = CloudSyncConfig.normalizeBaseUrl(prefs.baseUrlOverride)
+            val token = repository.decryptWebSyncSecret(prefs.encryptedDeviceToken)
+            _webSyncState.value = _webSyncState.value.copy(isLoading = true, errorMessage = null)
+            val res = cloudSyncService.toggleAccess(baseUrl, prefs.appCode, token, enabled)
+            res.fold(
+                onSuccess = { actualEnabled ->
+                    repository.setWebAccessEnabled(actualEnabled)
+                    if (!actualEnabled) {
+                        stopSse()
+                    }
+                    _webSyncState.value = _webSyncState.value.copy(
+                        isLoading = false,
+                        webAccessEnabled = actualEnabled,
+                        statusMessage = if (actualEnabled) "Web erişimi açıldı." else "Web erişimi duraklatıldı.",
+                    )
+                },
+                onFailure = { err ->
+                    _webSyncState.value = _webSyncState.value.copy(
+                        isLoading = false,
+                        errorMessage = err.message ?: "Durum güncellenemedi.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun rotateWebTotpSecret() {
+        viewModelScope.launch {
+            val prefs = repository.getWebSyncPreferencesOnce()
+            if (!prefs.isRegistered) return@launch
+            val baseUrl = CloudSyncConfig.normalizeBaseUrl(prefs.baseUrlOverride)
+            val token = repository.decryptWebSyncSecret(prefs.encryptedDeviceToken)
+            _webSyncState.value = _webSyncState.value.copy(isLoading = true, errorMessage = null)
+            val res = cloudSyncService.rotateTotp(baseUrl, prefs.appCode, token)
+            res.fold(
+                onSuccess = { rotated ->
+                    repository.updateWebSyncTotpSecret(rotated.totpSecretBase32)
+                    _webSyncState.value = _webSyncState.value.copy(
+                        isLoading = false,
+                        totpSecret = rotated.totpSecretBase32,
+                        statusMessage = "AUTH anahtarı yenilendi; açık web oturumları kapatıldı.",
+                    )
+                },
+                onFailure = { err ->
+                    _webSyncState.value = _webSyncState.value.copy(
+                        isLoading = false,
+                        errorMessage = err.message ?: "AUTH anahtarı yenilenemedi.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun revokeAllWebSessions() {
+        viewModelScope.launch {
+            val prefs = repository.getWebSyncPreferencesOnce()
+            if (!prefs.isRegistered) return@launch
+            val baseUrl = CloudSyncConfig.normalizeBaseUrl(prefs.baseUrlOverride)
+            val token = repository.decryptWebSyncSecret(prefs.encryptedDeviceToken)
+            _webSyncState.value = _webSyncState.value.copy(isLoading = true, errorMessage = null)
+            val res = cloudSyncService.revokeSessions(baseUrl, prefs.appCode, token)
+            res.fold(
+                onSuccess = {
+                    _webSyncState.value = _webSyncState.value.copy(
+                        isLoading = false,
+                        statusMessage = "Tüm aktif web oturumları kapatıldı.",
+                    )
+                },
+                onFailure = { err ->
+                    _webSyncState.value = _webSyncState.value.copy(
+                        isLoading = false,
+                        errorMessage = err.message ?: "Oturumlar kapatılamadı.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun refreshWebStatus() {
+        viewModelScope.launch {
+            val prefs = repository.getWebSyncPreferencesOnce()
+            if (!prefs.isRegistered) return@launch
+            val baseUrl = CloudSyncConfig.normalizeBaseUrl(prefs.baseUrlOverride)
+            val token = repository.decryptWebSyncSecret(prefs.encryptedDeviceToken)
+            _webSyncState.value = _webSyncState.value.copy(isLoading = true, errorMessage = null)
+            val res = cloudSyncService.fetchStatus(baseUrl, prefs.appCode, token)
+            res.fold(
+                onSuccess = { status ->
+                    repository.setWebAccessEnabled(status.webAccessEnabled)
+                    repository.setWebSyncLinkedEmail(status.linkedEmail)
+                    _webSyncState.value = _webSyncState.value.copy(
+                        isLoading = false,
+                        webAccessEnabled = status.webAccessEnabled,
+                        linkedEmail = status.linkedEmail,
+                        lastSyncMillis = maxOf(_webSyncState.value.lastSyncMillis, status.lastSyncAtMs),
+                        statusMessage = if (status.linked) {
+                            "Bağlı hesap: ${status.linkedEmail}"
+                        } else {
+                            "Henüz eşleştirilmiş web hesabı yok."
+                        },
+                    )
+                },
+                onFailure = { err ->
+                    _webSyncState.value = _webSyncState.value.copy(
+                        isLoading = false,
+                        errorMessage = err.message ?: "Bağlantı durumu alınamadı.",
+                    )
+                },
+            )
+        }
+    }
+
+    private fun scheduleCloudPush() {
+        cloudPushJob?.cancel()
+        cloudPushJob = viewModelScope.launch {
+            delay(900L)
+            val prefs = repository.getWebSyncPreferencesOnce()
+            if (!prefs.isRegistered || !prefs.webAccessEnabled) return@launch
+            if (cloudSyncManager.applyingRemoteChange.get()) return@launch
+            val baseUrl = CloudSyncConfig.normalizeBaseUrl(prefs.baseUrlOverride)
+            val token = repository.decryptWebSyncSecret(prefs.encryptedDeviceToken)
+            if (token.isBlank()) return@launch
+            cloudSyncManager.pushAll(baseUrl, prefs.appCode, token)
+        }
+    }
+
+    private fun scheduleDeletionTombstone(entityType: String, localId: Long) {
+        if (localId <= 0L || cloudSyncManager.applyingRemoteChange.get()) return
+        viewModelScope.launch {
+            val prefs = repository.getWebSyncPreferencesOnce()
+            if (!prefs.isRegistered || !prefs.webAccessEnabled) return@launch
+            val baseUrl = CloudSyncConfig.normalizeBaseUrl(prefs.baseUrlOverride)
+            val token = repository.decryptWebSyncSecret(prefs.encryptedDeviceToken)
+            if (token.isBlank()) return@launch
+            cloudSyncManager.pushSingleDeletion(baseUrl, prefs.appCode, token, entityType, localId)
+        }
+    }
+
+    @Volatile
+    private var activeSseKey: String = ""
+
+    private fun startSseIfNeeded(baseUrl: String, appCode: String, deviceToken: String) {
+        if (appCode.isBlank() || deviceToken.isBlank()) return
+        val key = "$baseUrl|$appCode"
+        if (sseSupervisorJob?.isActive == true && activeSseKey == key) return
+        stopSse()
+        activeSseKey = key
+
+        sseSupervisorJob = viewModelScope.launch(Dispatchers.IO) {
+            var backoffMs = 2_000L
+            while (isActive) {
+                val closedSignal = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val cancel = cloudSyncService.openEventStream(
+                    baseUrl = baseUrl,
+                    appCode = appCode,
+                    deviceToken = deviceToken,
+                    onRecord = { json ->
+                        viewModelScope.launch(Dispatchers.IO) {
+                            cloudSyncManager.applyRemoteRecordJson(json)
+                        }
+                    },
+                    onPreferences = { json ->
+                        viewModelScope.launch(Dispatchers.IO) {
+                            cloudSyncManager.applyRemotePreferences(json)
+                        }
+                    },
+                    onState = { connected ->
+                        _webSyncState.value = _webSyncState.value.copy(liveConnected = connected)
+                        if (connected) {
+                            backoffMs = 2_000L
+                        } else if (!closedSignal.isCompleted) {
+                            closedSignal.complete(Unit)
+                        }
+                    },
+                )
+                sseCancelAction = cancel
+                try {
+                    closedSignal.await()
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    cancel()
+                    break
+                }
+                if (!isActive) break
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2L).coerceAtMost(30_000L)
+            }
+        }
+    }
+
+    private fun stopSse() {
+        sseSupervisorJob?.cancel()
+        sseSupervisorJob = null
+        sseCancelAction?.invoke()
+        sseCancelAction = null
+        activeSseKey = ""
+        _webSyncState.value = _webSyncState.value.copy(liveConnected = false)
+    }
+
+    override fun onCleared() {
+        cloudPushJob?.cancel()
+        stopSse()
+        super.onCleared()
     }
 
     private data class Quadruple<A, B, C, D>(

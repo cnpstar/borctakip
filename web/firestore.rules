@@ -1,0 +1,353 @@
+rules_version = '2';
+
+// Assumed Data Model (database: vadeplan-db)
+// 1. Collection `device_registry/{appCode}` (Server-only, ID: VP-XXXX-XXXX)
+//    - appCode, totpSecretBase32, deviceTokenHash, ownerUid, ownerEmail,
+//      webAccessEnabled, lastUsedTotpStep, failedAttempts, failedWindowStartMs,
+//      lockedUntilMs, pendingPreferences, createdAtMs, updatedAtMs
+// 2. Collection `vault_links/{ownerId}` (Server-write, Owner-get only, ID: Firebase Auth UID)
+//    - ownerId (string), appCode (string), linkedEmail (string),
+//      revoked (bool), totpVerifiedUntil (timestamp), updatedAt (timestamp)
+// 3. Collection `financial_records/{docId}` (ID: {appCode}__{syncKey})
+//    - ownerId (string, immutable, == auth.uid)
+//    - appCode (string, immutable, matches vault_links/{uid}.appCode)
+//    - syncKey (string, immutable, ^[a-zA-Z0-9_-]{1,80}$)
+//    - entityType (string, immutable, enum: DEBT|POLICY|INCOME|ASSET|GOAL|LEDGER)
+//    - payload (map, strict per-entityType schema with bounded strings/lists/numbers, no tax keys)
+//    - deleted (bool)
+//    - source (string, enum: android|web)
+//    - updatedAtMs (int, >= 0 && <= request.time.toMillis() + 300000)
+//    - updatedAt (timestamp, == request.time)
+// 4. Collection `app_preferences/{ownerId}` (ID: Firebase Auth UID)
+//    - ownerId (string, immutable, == auth.uid)
+//    - appCode (string, immutable, matches vault_links/{uid}.appCode)
+//    - themeMode (SYSTEM|LIGHT|DARK|AMOLED)
+//    - accentPalette (PETROL_EMERALD|BOSPHORUS_NAVY|EMERALD_VAULT|BURGUNDY_RESERVE|AMBER_GOLD|OBSIDIAN_GRAPHITE)
+//    - uiDensity (COMPACT|STANDARD|SPACIOUS)
+//    - fontScale (SMALL|STANDARD|LARGE|EXTRA_LARGE)
+//    - showDecimals (bool)
+//    - privacyMode (bool)
+//    - privacyMaskStyle (DOTS|ASTERISKS|LABEL)
+//    - moduleVisibility (map: showPersonalLedger, showSavingsAssets, showAnnualExpenses)
+//    - source (android|web)
+//    - updatedAtMs (int, >= 0 && <= request.time.toMillis() + 300000)
+//    - updatedAt (timestamp, == request.time)
+//
+// Access Matrix
+// - device_registry/{appCode}: get/list/create/update/delete -> NONE (server Admin SDK only)
+// - vault_links/{ownerId}: get -> owner (uid == ownerId); list/create/update/delete -> NONE (server Admin SDK only)
+// - financial_records/{docId}: get/list/delete -> owner with active non-revoked TOTP session & matching appCode;
+//     create -> owner with active non-revoked TOTP session & matching appCode & valid per-entity schema & docId == appCode__syncKey;
+//     update -> owner with active non-revoked TOTP session & matching appCode & immutable ownerId/appCode/syncKey/entityType & valid per-entity schema
+// - app_preferences/{ownerId}: get -> owner with active non-revoked TOTP session & (missing doc or matching appCode); list -> NONE;
+//     create/update -> owner with active non-revoked TOTP session & matching appCode & immutable ownerId/appCode & valid schema;
+//     delete -> NONE
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function hasActiveTotpSession(uid) {
+      return isAuthenticated()
+        && request.auth.uid == uid
+        && exists(/databases/$(database)/documents/vault_links/$(uid))
+        && get(/databases/$(database)/documents/vault_links/$(uid)).data.get('revoked', true) == false
+        && get(/databases/$(database)/documents/vault_links/$(uid)).data.get('totpVerifiedUntil', timestamp.date(1970, 1, 1)) > request.time;
+    }
+
+    function linkedAppCodeMatches(uid, appCode) {
+      return get(/databases/$(database)/documents/vault_links/$(uid)).data.get('appCode', '') == appCode;
+    }
+
+    function isValidAppCodeFormat(code) {
+      return code is string && code.matches("^VP-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$");
+    }
+
+    function isValidSyncKey(key) {
+      return key is string && key.size() >= 1 && key.size() <= 80 && key.matches("^[a-zA-Z0-9_-]+$");
+    }
+
+    function optStr(m, key, maxLen) {
+      return !(key in m) || (m[key] is string && m[key].size() <= maxLen);
+    }
+
+    function optNum(m, key) {
+      return !(key in m) || m[key] == null || (m[key] is number && m[key] >= 0 && m[key] <= 100000000000);
+    }
+
+    function optInt(m, key) {
+      return !(key in m) || m[key] == null || (m[key] is int && m[key] >= -100000 && m[key] <= 100000000000000);
+    }
+
+    function optBool(m, key) {
+      return !(key in m) || m[key] is bool;
+    }
+
+    function isValidDebtPayload(p) {
+      return p.keys().hasOnly([
+          'title', 'institution', 'category', 'planType', 'totalAmount',
+          'installmentCount', 'firstDueDateEpochDay', 'maturityDateEpochDay',
+          'reminderDaysBefore', 'isAutoPay', 'tags', 'notes',
+          'renewalPolicyType', 'renewalDateEpochDay', 'renewalWarningDaysBefore',
+          'principalAmount', 'monthlyInterestRate', 'originalTermMonths',
+          'priorPaidInstallments', 'createdAtMillis', 'isArchived',
+          'archivedAtEpochDay', 'installments'
+        ])
+        && optStr(p, 'title', 200)
+        && optStr(p, 'institution', 120)
+        && optStr(p, 'category', 40)
+        && optStr(p, 'planType', 40)
+        && optNum(p, 'totalAmount')
+        && optInt(p, 'installmentCount')
+        && optInt(p, 'firstDueDateEpochDay')
+        && optInt(p, 'maturityDateEpochDay')
+        && optInt(p, 'reminderDaysBefore')
+        && optBool(p, 'isAutoPay')
+        && optStr(p, 'tags', 500)
+        && optStr(p, 'notes', 2000)
+        && optStr(p, 'renewalPolicyType', 40)
+        && optInt(p, 'renewalDateEpochDay')
+        && optInt(p, 'renewalWarningDaysBefore')
+        && optNum(p, 'principalAmount')
+        && optNum(p, 'monthlyInterestRate')
+        && optInt(p, 'originalTermMonths')
+        && optInt(p, 'priorPaidInstallments')
+        && optInt(p, 'createdAtMillis')
+        && optBool(p, 'isArchived')
+        && optInt(p, 'archivedAtEpochDay')
+        && (!('installments' in p) || (p.installments is list && p.installments.size() <= 360));
+    }
+
+    function isValidPolicyPayload(p) {
+      return p.keys().hasOnly([
+          'title', 'category', 'recurrence', 'amount', 'nextDueDateEpochDay',
+          'warningDaysBefore', 'tags', 'notes', 'installmentCount',
+          'companyName', 'createdAtMillis'
+        ])
+        && optStr(p, 'title', 200)
+        && optStr(p, 'category', 40)
+        && optStr(p, 'recurrence', 40)
+        && optNum(p, 'amount')
+        && optInt(p, 'nextDueDateEpochDay')
+        && optInt(p, 'warningDaysBefore')
+        && optStr(p, 'tags', 500)
+        && optStr(p, 'notes', 2000)
+        && optInt(p, 'installmentCount')
+        && optStr(p, 'companyName', 120)
+        && optInt(p, 'createdAtMillis');
+    }
+
+    function isValidIncomePayload(p) {
+      return p.keys().hasOnly([
+          'title', 'source', 'category', 'frequency', 'amount',
+          'dateEpochDay', 'isActive', 'notes', 'createdAtMillis'
+        ])
+        && optStr(p, 'title', 200)
+        && optStr(p, 'source', 120)
+        && optStr(p, 'category', 40)
+        && optStr(p, 'frequency', 40)
+        && optNum(p, 'amount')
+        && optInt(p, 'dateEpochDay')
+        && optBool(p, 'isActive')
+        && optStr(p, 'notes', 2000)
+        && optInt(p, 'createdAtMillis');
+    }
+
+    function isValidAssetPayload(p) {
+      return p.keys().hasOnly([
+          'title', 'assetType', 'quantity', 'purchaseUnitPriceTry',
+          'customUnitPriceTry', 'locationOrCustody', 'notes', 'createdAtMillis'
+        ])
+        && optStr(p, 'title', 200)
+        && optStr(p, 'assetType', 40)
+        && optNum(p, 'quantity')
+        && optNum(p, 'purchaseUnitPriceTry')
+        && optNum(p, 'customUnitPriceTry')
+        && optStr(p, 'locationOrCustody', 200)
+        && optStr(p, 'notes', 2000)
+        && optInt(p, 'createdAtMillis');
+    }
+
+    function isValidGoalPayload(p) {
+      return p.keys().hasOnly([
+          'title', 'currency', 'targetAmount', 'currentAmount',
+          'targetDateEpochDay', 'notes', 'createdAtMillis'
+        ])
+        && optStr(p, 'title', 200)
+        && optStr(p, 'currency', 20)
+        && optNum(p, 'targetAmount')
+        && optNum(p, 'currentAmount')
+        && optInt(p, 'targetDateEpochDay')
+        && optStr(p, 'notes', 2000)
+        && optInt(p, 'createdAtMillis');
+    }
+
+    function isValidLedgerPayload(p) {
+      return p.keys().hasOnly([
+          'personName', 'direction', 'currency', 'amount',
+          'dueDateEpochDay', 'isSettled', 'notes', 'createdAtMillis'
+        ])
+        && optStr(p, 'personName', 150)
+        && optStr(p, 'direction', 30)
+        && optStr(p, 'currency', 20)
+        && optNum(p, 'amount')
+        && optInt(p, 'dueDateEpochDay')
+        && optBool(p, 'isSettled')
+        && optStr(p, 'notes', 2000)
+        && optInt(p, 'createdAtMillis');
+    }
+
+    function isValidPayloadForType(entityType, p) {
+      return p is map
+        && (
+          (entityType == 'DEBT' && isValidDebtPayload(p))
+          || (entityType == 'POLICY' && isValidPolicyPayload(p))
+          || (entityType == 'INCOME' && isValidIncomePayload(p))
+          || (entityType == 'ASSET' && isValidAssetPayload(p))
+          || (entityType == 'GOAL' && isValidGoalPayload(p))
+          || (entityType == 'LEDGER' && isValidLedgerPayload(p))
+        );
+    }
+
+    function isValidFinancialRecord(data) {
+      return data.keys().hasAll([
+          'ownerId', 'appCode', 'syncKey', 'entityType',
+          'payload', 'deleted', 'source', 'updatedAtMs', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'appCode', 'syncKey', 'entityType',
+          'payload', 'deleted', 'source', 'updatedAtMs', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidAppCodeFormat(data.appCode)
+        && isValidSyncKey(data.syncKey)
+        && data.entityType in ['DEBT', 'POLICY', 'INCOME', 'ASSET', 'GOAL', 'LEDGER']
+        && isValidPayloadForType(data.entityType, data.payload)
+        && data.deleted is bool
+        && data.source in ['android', 'web']
+        && data.updatedAtMs is int
+        && data.updatedAtMs >= 0
+        && data.updatedAtMs <= request.time.toMillis() + 300000
+        && data.updatedAt == request.time;
+    }
+
+    function isValidModuleVisibility(mv) {
+      return mv is map
+        && mv.keys().hasAll(['showPersonalLedger', 'showSavingsAssets', 'showAnnualExpenses'])
+        && mv.keys().hasOnly(['showPersonalLedger', 'showSavingsAssets', 'showAnnualExpenses'])
+        && mv.showPersonalLedger is bool
+        && mv.showSavingsAssets is bool
+        && mv.showAnnualExpenses is bool;
+    }
+
+    function isValidAppPreferences(data) {
+      return data.keys().hasAll([
+          'ownerId', 'appCode', 'themeMode', 'accentPalette',
+          'uiDensity', 'fontScale', 'showDecimals', 'privacyMode',
+          'privacyMaskStyle', 'moduleVisibility', 'source', 'updatedAtMs', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'appCode', 'themeMode', 'accentPalette',
+          'uiDensity', 'fontScale', 'showDecimals', 'privacyMode',
+          'privacyMaskStyle', 'moduleVisibility', 'source', 'updatedAtMs', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidAppCodeFormat(data.appCode)
+        && data.themeMode in ['SYSTEM', 'LIGHT', 'DARK', 'AMOLED']
+        && data.accentPalette in [
+          'PETROL_EMERALD', 'BOSPHORUS_NAVY', 'EMERALD_VAULT',
+          'BURGUNDY_RESERVE', 'AMBER_GOLD', 'OBSIDIAN_GRAPHITE'
+        ]
+        && data.uiDensity in ['COMPACT', 'STANDARD', 'SPACIOUS']
+        && data.fontScale in ['SMALL', 'STANDARD', 'LARGE', 'EXTRA_LARGE']
+        && data.showDecimals is bool
+        && data.privacyMode is bool
+        && data.privacyMaskStyle in ['DOTS', 'ASTERISKS', 'LABEL']
+        && isValidModuleVisibility(data.moduleVisibility)
+        && data.source in ['android', 'web']
+        && data.updatedAtMs is int
+        && data.updatedAtMs >= 0
+        && data.updatedAtMs <= request.time.toMillis() + 300000
+        && data.updatedAt == request.time;
+    }
+
+    match /device_registry/{appCode} {
+      allow read, write: if false;
+    }
+
+    match /vault_links/{ownerId} {
+      allow get: if isOwner(ownerId);
+      allow list, create, update, delete: if false;
+    }
+
+    match /financial_records/{docId} {
+      allow get, list: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && hasActiveTotpSession(request.auth.uid)
+        && linkedAppCodeMatches(request.auth.uid, resource.data.appCode);
+
+      allow create: if isAuthenticated()
+        && hasActiveTotpSession(request.auth.uid)
+        && isValidFinancialRecord(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid
+        && linkedAppCodeMatches(request.auth.uid, request.resource.data.appCode)
+        && docId == request.resource.data.appCode + '__' + request.resource.data.syncKey
+        && request.resource.data.source == 'web';
+
+      allow update: if isAuthenticated()
+        && hasActiveTotpSession(request.auth.uid)
+        && resource.data.ownerId == request.auth.uid
+        && linkedAppCodeMatches(request.auth.uid, resource.data.appCode)
+        && isValidFinancialRecord(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'appCode', 'syncKey', 'entityType'])
+        && request.resource.data.source == 'web';
+
+      allow delete: if isAuthenticated()
+        && hasActiveTotpSession(request.auth.uid)
+        && resource.data.ownerId == request.auth.uid
+        && linkedAppCodeMatches(request.auth.uid, resource.data.appCode);
+    }
+
+    match /app_preferences/{ownerId} {
+      allow get: if isOwner(ownerId)
+        && hasActiveTotpSession(ownerId)
+        && (resource == null || linkedAppCodeMatches(ownerId, resource.data.appCode));
+      allow list: if false;
+
+      allow create: if isOwner(ownerId)
+        && hasActiveTotpSession(ownerId)
+        && isValidAppPreferences(request.resource.data)
+        && request.resource.data.ownerId == ownerId
+        && linkedAppCodeMatches(ownerId, request.resource.data.appCode)
+        && request.resource.data.source == 'web';
+
+      allow update: if isOwner(ownerId)
+        && hasActiveTotpSession(ownerId)
+        && resource.data.ownerId == ownerId
+        && linkedAppCodeMatches(ownerId, resource.data.appCode)
+        && isValidAppPreferences(request.resource.data)
+        && request.resource.data.ownerId == ownerId
+        && areImmutableFieldsUnchanged(['ownerId', 'appCode'])
+        && request.resource.data.source == 'web';
+
+      allow delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

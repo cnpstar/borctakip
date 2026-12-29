@@ -12,6 +12,7 @@ import com.example.data.local.GeminiPreferences
 import com.example.data.local.GeminiRiskProfile
 import com.example.data.local.ReminderPreferences
 import com.example.data.local.VadePlanDao
+import com.example.data.local.WebSyncPreferences
 import com.example.data.model.AiAnalysisHistoryEntity
 import com.example.data.model.AmountInputMode
 import com.example.data.model.AnnualExpenseCategory
@@ -1644,6 +1645,123 @@ class DebtRepository(
             reminderPreferences.saveCachedRates(rates)
         }
         return result
+    }
+
+    val webSyncPreferences: Flow<WebSyncPreferences> = reminderPreferences.webSyncPrefsFlow
+
+    suspend fun getWebSyncPreferencesOnce(): WebSyncPreferences =
+        reminderPreferences.getWebSyncPrefsOnce()
+
+    fun decryptWebSyncSecret(stored: String?): String =
+        reminderPreferences.decryptSecretFromStorage(stored)
+
+    suspend fun saveWebSyncIdentity(
+        appCode: String,
+        totpSecretPlain: String,
+        deviceTokenPlain: String,
+        webAccessEnabled: Boolean,
+        linkedEmail: String = "",
+    ) = reminderPreferences.saveWebSyncIdentity(
+        appCode = appCode,
+        totpSecretPlain = totpSecretPlain,
+        deviceTokenPlain = deviceTokenPlain,
+        webAccessEnabled = webAccessEnabled,
+        linkedEmail = linkedEmail,
+    )
+
+    suspend fun updateWebSyncTotpSecret(totpSecretPlain: String) =
+        reminderPreferences.updateWebSyncTotpSecret(totpSecretPlain)
+
+    suspend fun setWebAccessEnabled(enabled: Boolean) =
+        reminderPreferences.setWebAccessEnabled(enabled)
+
+    suspend fun setWebSyncLinkedEmail(email: String) =
+        reminderPreferences.setWebSyncLinkedEmail(email)
+
+    suspend fun recordWebSyncTimestamps(
+        lastSyncAtMillis: Long? = null,
+        lastPullAtMillis: Long? = null,
+    ) = reminderPreferences.recordWebSyncTimestamps(lastSyncAtMillis, lastPullAtMillis)
+
+    suspend fun saveSyncIdMapJson(json: String) =
+        reminderPreferences.saveSyncIdMapJson(json)
+
+    suspend fun setWebSyncBaseUrlOverride(url: String) =
+        reminderPreferences.setWebSyncBaseUrlOverride(url)
+
+    suspend fun getAllIncomesOnce(): List<IncomeEntity> = dao.getAllIncomesOnce()
+
+    suspend fun getAllSavingsGoalsOnce(): List<SavingsGoalEntity> = dao.getAllSavingsGoalsOnce()
+
+    suspend fun getAllSavingsAssetsOnce(): List<SavingsAssetEntity> = dao.getAllSavingsAssetsOnce()
+
+    suspend fun upsertDebtFromRemote(
+        debt: DebtEntity,
+        installments: List<InstallmentEntity>,
+    ): Long {
+        return if (debt.id > 0L && dao.getDebtWithInstallmentsByIdOnce(debt.id) != null) {
+            dao.updateDebtAndRestructureInstallments(
+                updatedDebt = debt,
+                updatedPaidInstallments = emptyList(),
+                newUnpaidInstallments = installments.map { it.copy(id = 0L, debtId = debt.id) },
+                replaceAll = true,
+            )
+            debt.id
+        } else {
+            dao.insertDebtWithInstallments(debt.copy(id = 0L)) { generatedId ->
+                installments.map { it.copy(id = 0L, debtId = generatedId) }
+            }
+        }
+    }
+
+    suspend fun upsertAnnualExpenseFromRemote(expense: AnnualExpenseEntity): Long {
+        val exists = expense.id > 0L && dao.getAllAnnualExpensesOnce().any { it.id == expense.id }
+        return if (exists) {
+            dao.updateAnnualExpense(expense)
+            expense.id
+        } else {
+            dao.insertAnnualExpense(expense.copy(id = 0L))
+        }
+    }
+
+    suspend fun upsertIncomeFromRemote(income: IncomeEntity): Long {
+        val exists = income.id > 0L && dao.getAllIncomesOnce().any { it.id == income.id }
+        return if (exists) {
+            dao.updateIncome(income)
+            income.id
+        } else {
+            dao.insertIncome(income.copy(id = 0L))
+        }
+    }
+
+    suspend fun upsertSavingsAssetFromRemote(asset: SavingsAssetEntity): Long {
+        val exists = asset.id > 0L && dao.getAllSavingsAssetsOnce().any { it.id == asset.id }
+        return if (exists) {
+            dao.updateSavingsAsset(asset)
+            asset.id
+        } else {
+            dao.insertSavingsAsset(asset.copy(id = 0L))
+        }
+    }
+
+    suspend fun upsertSavingsGoalFromRemote(goal: SavingsGoalEntity): Long {
+        val exists = goal.id > 0L && dao.getAllSavingsGoalsOnce().any { it.id == goal.id }
+        return if (exists) {
+            dao.updateSavingsGoal(goal)
+            goal.id
+        } else {
+            dao.insertSavingsGoal(goal.copy(id = 0L))
+        }
+    }
+
+    suspend fun upsertPersonalLedgerFromRemote(entry: PersonalLedgerEntity): Long {
+        val exists = entry.id > 0L && dao.getAllPersonalLedgerOnce().any { it.id == entry.id }
+        return if (exists) {
+            dao.updatePersonalLedger(entry)
+            entry.id
+        } else {
+            dao.insertPersonalLedger(entry.copy(id = 0L))
+        }
     }
 
     private fun roundTwoDecimals(value: Double): Double =

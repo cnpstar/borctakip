@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DashboardCustomize
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
@@ -84,11 +85,13 @@ import com.example.data.model.UiDensity
 import com.example.data.network.AiAdviceFocus
 import com.example.security.SecurityPostureAuditor
 import com.example.ui.VadePlanUiState
+import com.example.ui.WebSyncUiState
 import com.example.ui.components.LocalMotionPrefs
 import com.example.ui.components.StatusPill
 import com.example.ui.components.vadeEntrance
 import com.example.ui.components.vadeOverlayTransition
 import com.example.ui.components.vadePressScale
+import com.example.ui.screens.WebSyncContent
 import com.example.ui.theme.LocalVadeColors
 import java.util.Locale
 
@@ -126,6 +129,11 @@ enum class SettingsSection(
         titleTr = "AI Danışman, Kurlar & Yedek",
         subtitleTr = "Gemini API anahtarı, üslup, canlı kurlar ve şifreli .vpbackup",
         icon = Icons.Filled.AutoAwesome,
+    ),
+    WEB_ACCESS(
+        titleTr = "Web Erişimi & AUTH Kodu",
+        subtitleTr = "Uygulamaya özel adres, 6 haneli 30 sn kod ve canlı eşitleme",
+        icon = Icons.Filled.Devices,
     ),
     CONTACT_SUPPORT(
         titleTr = "Bize Ulaşın & Destek",
@@ -227,6 +235,7 @@ private val SETTINGS_SEARCH_INDEX = listOf(
     SettingsSearchEntry("Şifreli Yedekleme (.vpbackup) & CSV", "AES-256-GCM parolalı yedek, Kasa, Hisse, JSON, Excel", SettingsSection.AI_BACKUP, "yedek backup sifreli vpbackup json csv excel geri yukle kasa hisse"),
     SettingsSearchEntry("Canlı Döviz, Maden Kurları & Kuyumcu Makası", "USD, EUR, 24K Altın, Gümüş kurları ve serbest piyasa makası", SettingsSection.AI_BACKUP, "kur doviz altin gumus yenile kuyumcu makas serbest piyasa spot"),
     SettingsSearchEntry("Bize Ulaşın & Destek (E-posta)", "Öneri, hata bildirimi ve geri bildirim: akdoganalihan@gmail.com", SettingsSection.CONTACT_SUPPORT, "bize ulasin iletisim destek eposta mail geri bildirim oneri hata akdogan"),
+    SettingsSearchEntry("Web Erişimi & 6 Haneli AUTH Kodu", "Uygulamaya özel web adresi, canlı senkronizasyon, 30 sn kod", SettingsSection.WEB_ACCESS, "web erisim auth totp kod senkron esitle tarayici cihaz bulut"),
     SettingsSearchEntry("Hareket & Dokunsal Efektler (60 FPS)", "Akıcı animasyonlar ve titreşim/haptic geri bildirimi", SettingsSection.APPEARANCE, "hareket animasyon 60 fps titresim haptic dokunsal efekt hiz"),
     SettingsSearchEntry("Uygulama İkonu & Gizli Kamuflaj", "6 hazır tasarım veya galeriden kendi seçtiğiniz özel ikon", SettingsSection.APPEARANCE, "ikon simge logo gizli hesap notlar ozel galeri degistir"),
     SettingsSearchEntry("Uygulama Adını Değiştir", "Uygulama içi, son uygulamalar, widget ve ana ekran kısayol adı", SettingsSection.APPEARANCE, "uygulama adi isim baslik kisayol degistir"),
@@ -242,6 +251,13 @@ fun SettingsHubScreen(
     initialSection: SettingsSection? = null,
     callbacks: SettingsCallbacks,
     onClose: () -> Unit,
+    webSyncState: WebSyncUiState = WebSyncUiState(),
+    onEnableWebAccess: () -> Unit = {},
+    onSyncWebNow: () -> Unit = {},
+    onToggleWebAccess: (Boolean) -> Unit = {},
+    onRotateWebTotpSecret: () -> Unit = {},
+    onRevokeAllWebSessions: () -> Unit = {},
+    onRefreshWebStatus: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var activeSection by rememberSaveable(initialSection) { mutableStateOf(initialSection) }
@@ -334,6 +350,7 @@ fun SettingsHubScreen(
                     when (section) {
                         null -> SettingsHubOverview(
                             uiState = uiState,
+                            webSyncState = webSyncState,
                             securityScoreLabel = "${securityReport.passedCount}/${securityReport.totalCount}",
                             searchQuery = searchQuery,
                             onSearchQueryChange = { searchQuery = it },
@@ -366,6 +383,16 @@ fun SettingsHubScreen(
                             uiState = uiState,
                             callbacks = callbacks,
                         )
+                        SettingsSection.WEB_ACCESS -> WebSyncContent(
+                            state = webSyncState,
+                            snackbarHostState = snackbarHostState,
+                            onEnableWebAccess = onEnableWebAccess,
+                            onSyncNow = onSyncWebNow,
+                            onToggleWebAccess = onToggleWebAccess,
+                            onRotateTotpSecret = onRotateWebTotpSecret,
+                            onRevokeAllSessions = onRevokeAllWebSessions,
+                            onRefreshStatus = onRefreshWebStatus,
+                        )
                         SettingsSection.CONTACT_SUPPORT -> SettingsContactSection(
                             uiState = uiState,
                             callbacks = callbacks,
@@ -381,6 +408,7 @@ fun SettingsHubScreen(
 @Composable
 private fun SettingsHubOverview(
     uiState: VadePlanUiState,
+    webSyncState: WebSyncUiState,
     securityScoreLabel: String,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
@@ -544,6 +572,17 @@ private fun SettingsHubOverview(
                         bg = MaterialTheme.colorScheme.tertiaryContainer,
                         fg = MaterialTheme.colorScheme.onTertiaryContainer,
                         accent = MaterialTheme.colorScheme.tertiary,
+                    )
+                    SettingsSection.WEB_ACCESS -> QuadStyle(
+                        text = when {
+                            webSyncState.webAccessEnabled && webSyncState.liveConnected -> "Canlı Bağlı"
+                            webSyncState.isRegistered && webSyncState.webAccessEnabled -> "Aktif"
+                            webSyncState.isRegistered -> "Duraklatıldı"
+                            else -> "Kurulmadı"
+                        },
+                        bg = if (webSyncState.webAccessEnabled && webSyncState.isRegistered) vade.paidContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        fg = if (webSyncState.webAccessEnabled && webSyncState.isRegistered) vade.paid else MaterialTheme.colorScheme.onSurfaceVariant,
+                        accent = if (webSyncState.webAccessEnabled && webSyncState.isRegistered) vade.paid else MaterialTheme.colorScheme.primary,
                     )
                     SettingsSection.CONTACT_SUPPORT -> QuadStyle(
                         text = "E-posta",

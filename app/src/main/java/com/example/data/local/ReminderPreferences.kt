@@ -87,6 +87,21 @@ data class GeminiPreferences(
     }
 }
 
+data class WebSyncPreferences(
+    val appCode: String = "",
+    val encryptedTotpSecret: String = "",
+    val encryptedDeviceToken: String = "",
+    val webAccessEnabled: Boolean = false,
+    val linkedEmail: String = "",
+    val lastSyncAtMillis: Long = 0L,
+    val lastPullAtMillis: Long = 0L,
+    val syncIdMapJson: String = "{}",
+    val baseUrlOverride: String = "",
+) {
+    val isRegistered: Boolean
+        get() = appCode.isNotBlank() && encryptedDeviceToken.isNotBlank()
+}
+
 private val Context.vadePlanDataStore by preferencesDataStore(name = "vadeplan_reminder_prefs")
 
 class ReminderPreferences(
@@ -175,6 +190,17 @@ class ReminderPreferences(
         val PREF_APP_ICON_STYLE = stringPreferencesKey("pref_app_icon_style")
         val PREF_CUSTOM_APP_NAME = stringPreferencesKey("pref_custom_app_name")
         val PREF_CUSTOM_APP_ICON_PATH = stringPreferencesKey("pref_custom_app_icon_path")
+
+        // Web Access & Cloud Sync Preferences (secrets stored encrypted via SecretCipher)
+        val WEB_SYNC_APP_CODE = stringPreferencesKey("web_sync_app_code")
+        val WEB_SYNC_TOTP_SECRET_ENC = stringPreferencesKey("web_sync_totp_secret_enc")
+        val WEB_SYNC_DEVICE_TOKEN_ENC = stringPreferencesKey("web_sync_device_token_enc")
+        val WEB_SYNC_ENABLED = booleanPreferencesKey("web_sync_enabled")
+        val WEB_SYNC_LINKED_EMAIL = stringPreferencesKey("web_sync_linked_email")
+        val WEB_SYNC_LAST_SYNC_MS = longPreferencesKey("web_sync_last_sync_ms")
+        val WEB_SYNC_LAST_PULL_MS = longPreferencesKey("web_sync_last_pull_ms")
+        val WEB_SYNC_ID_MAP_JSON = stringPreferencesKey("web_sync_id_map_json")
+        val WEB_SYNC_BASE_URL_OVERRIDE = stringPreferencesKey("web_sync_base_url_override")
     }
 
     val settingsFlow: Flow<ReminderSettings> = context.vadePlanDataStore.data.map { prefs ->
@@ -802,6 +828,101 @@ class ReminderPreferences(
                 prefs[Keys.FX_GOLD_SOURCE] = rates.goldSourceLabel
             } else {
                 prefs.remove(Keys.FX_GOLD_SOURCE)
+            }
+        }
+    }
+
+    val webSyncPrefsFlow: Flow<WebSyncPreferences> = context.vadePlanDataStore.data.map { prefs ->
+        WebSyncPreferences(
+            appCode = prefs[Keys.WEB_SYNC_APP_CODE].orEmpty().trim().uppercase(),
+            encryptedTotpSecret = prefs[Keys.WEB_SYNC_TOTP_SECRET_ENC].orEmpty(),
+            encryptedDeviceToken = prefs[Keys.WEB_SYNC_DEVICE_TOKEN_ENC].orEmpty(),
+            webAccessEnabled = prefs[Keys.WEB_SYNC_ENABLED] ?: false,
+            linkedEmail = prefs[Keys.WEB_SYNC_LINKED_EMAIL].orEmpty().trim(),
+            lastSyncAtMillis = prefs[Keys.WEB_SYNC_LAST_SYNC_MS] ?: 0L,
+            lastPullAtMillis = prefs[Keys.WEB_SYNC_LAST_PULL_MS] ?: 0L,
+            syncIdMapJson = prefs[Keys.WEB_SYNC_ID_MAP_JSON]?.takeIf { it.isNotBlank() } ?: "{}",
+            baseUrlOverride = prefs[Keys.WEB_SYNC_BASE_URL_OVERRIDE].orEmpty().trim(),
+        )
+    }.distinctUntilChanged()
+
+    suspend fun getWebSyncPrefsOnce(): WebSyncPreferences = webSyncPrefsFlow.first()
+
+    fun encryptSecretForStorage(plainText: String): String {
+        val clean = plainText.trim()
+        if (clean.isEmpty()) return ""
+        return runCatching { cryptoVault.encrypt(clean) }.getOrNull().orEmpty()
+    }
+
+    fun decryptSecretFromStorage(stored: String?): String = decryptSecretOrEmpty(stored)
+
+    suspend fun saveWebSyncIdentity(
+        appCode: String,
+        totpSecretPlain: String,
+        deviceTokenPlain: String,
+        webAccessEnabled: Boolean,
+        linkedEmail: String = "",
+    ) {
+        val cleanCode = appCode.trim().uppercase()
+        val encSecret = if (totpSecretPlain.isBlank()) "" else encryptSecretForStorage(totpSecretPlain)
+        val encToken = if (deviceTokenPlain.isBlank()) "" else encryptSecretForStorage(deviceTokenPlain)
+        context.vadePlanDataStore.edit { prefs ->
+            prefs[Keys.WEB_SYNC_APP_CODE] = cleanCode
+            if (encSecret.isNotBlank()) prefs[Keys.WEB_SYNC_TOTP_SECRET_ENC] = encSecret
+            if (encToken.isNotBlank()) prefs[Keys.WEB_SYNC_DEVICE_TOKEN_ENC] = encToken
+            prefs[Keys.WEB_SYNC_ENABLED] = webAccessEnabled
+            prefs[Keys.WEB_SYNC_LINKED_EMAIL] = linkedEmail.trim()
+        }
+    }
+
+    suspend fun updateWebSyncTotpSecret(totpSecretPlain: String) {
+        val encSecret = encryptSecretForStorage(totpSecretPlain)
+        if (encSecret.isBlank()) return
+        context.vadePlanDataStore.edit { prefs ->
+            prefs[Keys.WEB_SYNC_TOTP_SECRET_ENC] = encSecret
+        }
+    }
+
+    suspend fun setWebAccessEnabled(enabled: Boolean) {
+        context.vadePlanDataStore.edit { prefs ->
+            prefs[Keys.WEB_SYNC_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setWebSyncLinkedEmail(email: String) {
+        context.vadePlanDataStore.edit { prefs ->
+            prefs[Keys.WEB_SYNC_LINKED_EMAIL] = email.trim()
+        }
+    }
+
+    suspend fun recordWebSyncTimestamps(
+        lastSyncAtMillis: Long? = null,
+        lastPullAtMillis: Long? = null,
+    ) {
+        context.vadePlanDataStore.edit { prefs ->
+            if (lastSyncAtMillis != null && lastSyncAtMillis > 0L) {
+                prefs[Keys.WEB_SYNC_LAST_SYNC_MS] = lastSyncAtMillis
+            }
+            if (lastPullAtMillis != null && lastPullAtMillis > 0L) {
+                prefs[Keys.WEB_SYNC_LAST_PULL_MS] = lastPullAtMillis
+            }
+        }
+    }
+
+    suspend fun saveSyncIdMapJson(json: String) {
+        val clean = json.trim().ifBlank { "{}" }
+        context.vadePlanDataStore.edit { prefs ->
+            prefs[Keys.WEB_SYNC_ID_MAP_JSON] = clean
+        }
+    }
+
+    suspend fun setWebSyncBaseUrlOverride(url: String) {
+        val clean = url.trim().trimEnd('/')
+        context.vadePlanDataStore.edit { prefs ->
+            if (clean.isBlank()) {
+                prefs.remove(Keys.WEB_SYNC_BASE_URL_OVERRIDE)
+            } else {
+                prefs[Keys.WEB_SYNC_BASE_URL_OVERRIDE] = clean
             }
         }
     }

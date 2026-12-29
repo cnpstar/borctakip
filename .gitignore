@@ -17,3 +17,5 @@ local.properties
 .env
 debug.keystore
 .android-preview/
+web/node_modules/
+web/dist/
